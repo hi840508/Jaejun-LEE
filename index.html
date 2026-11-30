@@ -19098,7 +19098,7 @@ pdfjsScript,
                 const bd=un>0?'border:1.5px solid #fca5a5;background:#fff7f7;':'border:1px solid var(--border-color);background:#fff;';
                 // 🔎 통합검색 매칭용 숨은 텍스트 — 화면에 안 보이는 환자명·주문번호·상태·역할까지 포함(목록 표시정보 강화)
                 const _sq=esc(String([o.productName,o.counterparty,o.patient,o.id,L.t,dt,(amt||''),(o.role==='seller'?'판매 주문처':'구매 판매자')].filter(Boolean).join(' ')).toLowerCase());
-                return `<div class="_ord-item" data-search="${_sq}" onclick="msgrOpenOrder('${cp}','${esc(String(o.id))}')" style="${bd}border-radius:10px;padding:10px 12px;margin-bottom:8px;cursor:pointer;">`
+                return `<div class="_ord-item" data-oid="${esc(String(o.id))}" data-search="${_sq}" onclick="msgrOpenOrder('${cp}','${esc(String(o.id))}')" style="${bd}border-radius:10px;padding:10px 12px;margin-bottom:8px;cursor:pointer;">`
                     +`<div style="display:flex;align-items:center;gap:8px;">${dot}<b style="flex:1;font-size:13px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${nm}</b><span style="flex:none;font-size:10px;font-weight:800;color:${L.c};background:${L.b};border-radius:20px;padding:2px 8px;">${L.t}</span></div>`
                     +`<div style="font-size:11px;color:#64748b;margin-top:4px;">${o.role==='seller'?'🏪 판매 · ':''}${cp?(who+' · '):''}${dt}${amt?(' · '+amt.toLocaleString()+'원'):''}</div></div>`;
             }).join('');
@@ -19110,7 +19110,7 @@ pdfjsScript,
             const active=document.querySelector('.messenger-view.active'); const id=active?active.id:'';
             const _flt=(sel)=>{ document.querySelectorAll(sel).forEach(el=>{ const t=(el.textContent||'').toLowerCase(); el.style.display=(!q||t.includes(q))?'':'none'; }); };
             // 🔎 주문 항목은 숨은 검색텍스트(data-search: 환자명·주문번호 등)까지 포함해 매칭
-            const _fltOrd=()=>{ document.querySelectorAll('#order-list-container ._ord-item').forEach(el=>{ const t=((el.getAttribute('data-search')||'')+' '+(el.textContent||'')).toLowerCase(); el.style.display=(!q||t.includes(q))?'':'none'; }); };
+            const _fltOrd=()=>{ document.querySelectorAll('#order-list-container ._ord-item').forEach(el=>{ const b=el.querySelector('._ord-hit'); if(b) b.remove(); const t=((el.getAttribute('data-search')||'')+' '+(el.textContent||'')).toLowerCase(); el.style.display=(!q||t.includes(q))?'':'none'; }); };
             if(id==='view-friend-list'){
                 _flt('#friend-list-container .friend-item');
                 try{ const fi=document.getElementById('friend-search-input'); if(fi){ fi.value=q; if(window.searchUsersForFriend) searchUsersForFriend(); } }catch(_){}
@@ -19128,6 +19128,30 @@ pdfjsScript,
                 _fltOrd();
             }
         };
+        // 🔎 주문 대화방 메시지 '본문'까지 검색 — 목록 표시정보로는 안 걸려도, 주고받은 대화 내용이 일치하면 해당 주문을 노출(참여자 범위, 서버 검색·디바운스).
+        window.__msgrOrderDeepSearch = (function(){
+            let _t=null, _lastQ='';
+            return function(q){
+                q=String(q||'').toLowerCase().trim(); _lastQ=q;
+                if(_t){ clearTimeout(_t); _t=null; }
+                if(q.length<2) return;   // 짧은 질의는 기본(표시정보) 필터만
+                _t=setTimeout(async()=>{
+                    const qq=_lastQ; if(qq.length<2) return;
+                    let ids=[];
+                    try{ const d=await (await fetch(`${API_URL}/api/chat/search-orders?q=`+encodeURIComponent(qq), { cache:'no-store' })).json(); ids=(d&&d.orderIds)||[]; }catch(_){ return; }
+                    if(_lastQ!==qq) return;   // 입력이 바뀌었으면 폐기(경쟁 방지)
+                    if(!ids.length) return;
+                    const set=new Set(ids.map(String));
+                    document.querySelectorAll('#order-list-container ._ord-item').forEach(el=>{
+                        const oid=el.getAttribute('data-oid')||'';
+                        if(oid && set.has(String(oid)) && el.style.display==='none'){
+                            el.style.display='';
+                            if(!el.querySelector('._ord-hit')){ const b=document.createElement('span'); b.className='_ord-hit'; b.textContent='💬 대화 일치'; b.style.cssText='display:inline-block;margin-top:5px;font-size:10px;font-weight:800;color:#0369a1;background:#e0f2fe;border-radius:10px;padding:1px 8px;'; el.appendChild(b); }
+                        }
+                    });
+                }, 280);
+            };
+        })();
         // 🤝 받은/보낸 친구 신청 — 친구 목록 맨 위에 표시하고 수락·거절·취소를 처리한다.
         window.renderFriendRequests = async function(container){
             if(!currentUser) return;

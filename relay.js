@@ -5403,6 +5403,24 @@ app.get('/api/chat/:roomId', (req, res) => {
     }
 });
 
+// 🔎 주문 대화방 메시지 '본문' 검색 — 내가 참여한 room_ord_ 중 메시지에 q가 포함된 주문id 목록 반환(통합검색 심화, 참여자 범위만 → 개인정보 보호)
+app.get('/api/chat/search-orders', (req, res) => {
+    const me = requireUser(req, res); if (!me) return;   // 🔐 로그인 필수
+    const q = String(req.query.q || '').trim();
+    if (q.length < 2) return res.json({ orderIds: [] });
+    const like = '%' + q.replace(/[%_\\]/g, m => '\\' + m) + '%';
+    const where = isAdminName(me) ? `c.roomId LIKE 'room_ord_%'` : `c.roomId LIKE 'room_ord_%' AND (r.buyer = ? OR r.seller = ?)`;
+    const params = isAdminName(me) ? [like] : [me, me, like];
+    db.all(`SELECT DISTINCT c.roomId AS roomId
+            FROM chats c JOIN chat_rooms r ON r.roomId = c.roomId
+            WHERE ${where} AND c.message LIKE ? ESCAPE '\\'
+            LIMIT 300`, params, (e, rows) => {
+        if (e) return res.status(500).json({ error: e.message });
+        const ids = (rows || []).map(r => String(r.roomId || '').replace('room_ord_', '')).filter(Boolean);
+        res.json({ orderIds: ids });
+    });
+});
+
 // 💬 채팅 첨부 업로드 — 파일을 로컬 디스크에 저장하고 접근 URL 반환(메시지에 URL만 담아 재전송 방지)
 app.post('/api/chat/attach', (req, res) => {
     const me = requireUser(req, res); if (!me) return;   // 🔐 로그인 필수(무인증 업로드 차단)
