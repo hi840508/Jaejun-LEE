@@ -7434,7 +7434,7 @@
             async function _sfAssignFileToPatient(fileRef){
                 _sfPatientPicker(async(patientKey)=>{
                     if(!patientKey) return;
-                    try{ const r=await fetch(API_URL+'/api/pms/assign',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({patientKey, file:fileRef})}); const d=await r.json(); if(!r.ok||!d.ok) throw new Error(d.error||'실패'); showToast('✅ 환자에 연결했습니다.'); try{ if(window.__sfRender) window.__sfRender(); }catch(_){} }
+                    try{ const r=await fetch(API_URL+'/api/pms/assign',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({patientKey, file:fileRef})}); const d=await r.json(); if(!r.ok||!d.ok) throw new Error(d.error||'실패'); showToast('✅ 환자에 연결했습니다.'); try{ window.__sfPtMap=null; window.__sfPtMapAt=0; window.__sfPtMapPromise=null; if(window.__sfPatchCardsPatient){ await window.__sfPatchCardsPatient([fileRef], patientKey); } else if(window.__sfRender){ window.__sfRender(); } }catch(_){} }
                     catch(e){ showToast('연결 실패: '+((e&&e.message)||e)); }
                 });
             }
@@ -7767,6 +7767,36 @@
                     return window.__sfPtMapPromise;
                 }catch(_){ window.__sfPtMapPromise=null; return (window.__sfPtMap||{byKey:{},byName:{}}); }
             }
+            // 🧑‍⚕️ 성별 색상 환자정보 푸터 HTML — card() 본문과 동일 규격(ID 1줄 / 이름·나이 2줄). 제자리 갱신·전체렌더 공유.
+            window.__sfPtFooterHTML=function(info){ if(!info||!info.name) return '';
+                const _dd=String(info.dob||'').replace(/[^0-9]/g,''); let _age=''; if(_dd.length>=8){ const _y=+_dd.slice(0,4),_mo=+_dd.slice(4,6),_da=+_dd.slice(6,8); const _n=new Date(); let _a=_n.getFullYear()-_y; if(_n.getMonth()+1<_mo||(_n.getMonth()+1===_mo&&_n.getDate()<_da))_a--; if(_a>=0&&_a<150)_age=_a+'세'; }
+                return '<div class="_sr-ptfoot" style="padding:7px 10px 8px;text-align:center;background:'+info.bg+';">'
+                    +'<div style="font-size:10.5px;font-weight:700;color:rgba(255,255,255,.82);letter-spacing:.03em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">'+(info.patientId?('ID '+ESC(info.patientId)):'&nbsp;')+'</div>'
+                    +'<div style="font-size:13.5px;font-weight:800;color:#fff;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">'+ESC(info.name)+(_age?(' <span style="font-size:11.5px;font-weight:600;color:rgba(255,255,255,.88);">'+ESC(_age)+'</span>'):'')+'</div>'
+                +'</div>';
+            };
+            // 🧑‍⚕️ 환자 연결(드래그) 직후, 새로고침 없이 전체취합 카드 푸터만 제자리로 환자정보 교체. 역인덱스 캐시 무효화→재조회 후 매칭 카드 패치.
+            window.__sfPatchCardsPatient=async function(refs, patientKey){
+                try{
+                    window.__sfPtMap=null; window.__sfPtMapAt=0; window.__sfPtMapPromise=null;   // 역인덱스 캐시 무효화(연결 즉시 반영)
+                    const _pm=await _sfPatientFileMap(); if(!_pm) return;
+                    (refs||[]).forEach(f=>{
+                        let rootId=String(f.rootId||''); const rpath=String(f.rpath||''); if(!rpath) return;
+                        if(!rootId && f.cloud && rpath.indexOf('/')>0) rootId=rpath.split('/')[0];
+                        const nm=String(f.fname||rpath.split('/').pop()||''); const low=nm.toLowerCase();
+                        const info=_pm.byKey[rootId+'|'+rpath]||_pm.byName[low+'|'+(Number(f.size)||0)]||_pm.byName[low]; if(!info||!info.name) return;
+                        const html=window.__sfPtFooterHTML(info); if(!html) return;
+                        document.querySelectorAll('._sr-file').forEach(el=>{
+                            const erid=el.getAttribute('data-rootid')||'', erp=el.getAttribute('data-rpath')||'';
+                            const efn=String(erp.split('/').pop()||el.getAttribute('data-fname')||'').toLowerCase();
+                            if(!((erid===rootId&&erp===rpath)||(efn&&efn===low))) return;
+                            const thumb=el.querySelector('._pt-thumb'); if(!thumb) return;
+                            let sib=thumb.nextSibling; while(sib){ const nx=sib.nextSibling; el.removeChild(sib); sib=nx; }   // 썸네일 뒤 기존 본문(파일명/출처 또는 이전 푸터) 제거
+                            thumb.insertAdjacentHTML('afterend', html);
+                        });
+                    });
+                }catch(_){}
+            };
             // 📤 전체취합 카드의 단일 파일을 클라우드에 올림(rootId/상대경로 키 = 백업과 동일 형식 → 업로드 후 구름 뱃지로 전환)
             async function _sfUploadCardToCloud(rootId, rpath, btn){
                 if(!window.RCMirror||!window.RCMirror.uploadOne){ showToast('클라우드 업로드를 사용할 수 없습니다.'); return; }
@@ -8113,7 +8143,10 @@
                 }
                 if(!opts.silent){ if(ok){ showToast('✅ '+ok+'개 파일을 환자에 연결했습니다'+(skip?(' (연결불가 '+skip+'개)'):'')); } else { showToast('연결 실패'+(skip?(' — '+skip+'개는 경로정보가 부족합니다(클라우드 전용 등)'):'')); } }
                 try{ if(ok && window._sbLoadPatients) window._sbLoadPatients(); }catch(_){}
-                try{ if(ok && window.__sfPatientFilter===patientKey && window.__sfRender) window.__sfRender(); }catch(_){}
+                try{ if(ok){
+                        if(window.__sfPatientFilter && window.__sfPatientFilter===patientKey && window.__sfRender){ window.__sfPtMap=null; window.__sfPtMapAt=0; window.__sfPtMapPromise=null; window.__sfRender(); }   // 해당 환자 뷰 중이면 전체 렌더(캐시 무효화)
+                        else if(window.__sfPatchCardsPatient){ await window.__sfPatchCardsPatient(refs, patientKey); }   // 전체취합 뷰 등 → 새로고침 없이 해당 카드 푸터만 제자리 갱신
+                } }catch(_){}
                 return ok;
             };
             // 📎 주문서(간편/상세/일반)가 열려 있으면 true — 그 때 파일 카드 '클릭'만으로 첨부(드래그 불필요, 확실)
