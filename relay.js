@@ -1105,7 +1105,10 @@ function initTables() {
         });
         // 🔐 로그인 세션(토큰) — 자금/민감 엔드포인트의 신원을 요청 본문이 아닌 서버 세션으로 판정
         db.run(`CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, name TEXT, created INTEGER)`, () => {
-            db.all(`SELECT token, name, created FROM sessions`, [], (e, rows) => { (rows || []).forEach(r => SESSIONS.set(r.token, { name: r.name, created: r.created })); });
+            // 🔐 'kind' 구분: 'web'(기본, 단일세션 대상) vs 'device'(앱 전용 상주 토큰, 단일세션 예외). 기존 컬럼 있으면 무시.
+            db.run(`ALTER TABLE sessions ADD COLUMN kind TEXT DEFAULT 'web'`, () => {
+                db.all(`SELECT token, name, created, kind FROM sessions`, [], (e, rows) => { (rows || []).forEach(r => SESSIONS.set(r.token, { name: r.name, created: r.created, kind: r.kind || 'web' })); });
+            });
         });
         // 🔔 웹 푸시 구독 저장(카톡식 알림) — endpoint 당 1행, 사용자별 다기기 허용
         db.run(`CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, userName TEXT, sub TEXT, created TEXT)`);
@@ -1144,11 +1147,12 @@ setTimeout(_backfillLabStores, 1500);
 
 // 🔐 세션 토큰: 로그인 시 발급, 이후 x-auth-token 헤더로 서버가 사용자 판정(본문 신원 위조 차단)
 const SESSIONS = new Map();   // token -> { name }
-function issueToken(name) {
+function issueToken(name, kind) {
     const token = crypto.randomBytes(24).toString('hex');
     const created = Date.now();
-    SESSIONS.set(token, { name, created });
-    db.run(`INSERT INTO sessions (token, name, created) VALUES (?, ?, ?)`, [token, name, created], () => {});
+    const k = (kind === 'device') ? 'device' : 'web';   // 🔐 'device'=앱 전용 상주 토큰(단일세션 예외), 그 외 'web'
+    SESSIONS.set(token, { name, created, kind: k });
+    db.run(`INSERT INTO sessions (token, name, created, kind) VALUES (?, ?, ?, ?)`, [token, name, created, k], () => {});
     return token;
 }
 function revokeToken(token) { if (token) { SESSIONS.delete(String(token)); db.run(`DELETE FROM sessions WHERE token = ?`, [String(token)], () => {}); } }
@@ -1161,9 +1165,10 @@ function _enforceSingleSession(name, keepToken) {
         const keep = String(keepToken || '');
         // 1) 같은 사용자의 다른 토큰 revoke(메모리+DB)
         const kill = [];
-        SESSIONS.forEach((v, tok) => { if (v && v.name === name && String(tok) !== keep) kill.push(tok); });
+        // 🔐 'device'(앱 전용 상주) 토큰은 단일세션에서 제외 → 브라우저 로그인해도 앱 세션은 유지(웹·앱 동시 로그인 → 환자리스트 통일)
+        SESSIONS.forEach((v, tok) => { if (v && v.name === name && String(tok) !== keep && v.kind !== 'device') kill.push(tok); });
         kill.forEach(tok => SESSIONS.delete(tok));
-        if (kill.length) db.run(`DELETE FROM sessions WHERE name=? AND token<>?`, [name, keep], () => {});
+        if (kill.length) db.run(`DELETE FROM sessions WHERE name=? AND token<>? AND (kind IS NULL OR kind<>'device')`, [name, keep], () => {});
         // 2) 해당 사용자의 소켓 중 keep 토큰이 아닌 것 → force_logout 후 끊기
         try {
             io.sockets.sockets.forEach(sk => {
@@ -1171,6 +1176,9 @@ function _enforceSingleSession(name, keepToken) {
                     if (sk.data && sk.data.user === name) {
                         const tk = sk.handshake && sk.handshake.auth && sk.handshake.auth.token;
                         if (String(tk || '') !== keep) {
+                            // 🔐 앱 전용 기기세션(device)이면 강제 로그아웃 제외 — 소켓 유지
+                            const _k = (SESSIONS.get(String(tk || '')) || {}).kind;
+                            if (_k === 'device') return;
                             sk.emit('force_logout', { reason: '다른 기기 또는 브라우저에서 로그인되어 이 세션은 로그아웃되었습니다.' });
                             setTimeout(() => { try { sk.disconnect(true); } catch (_) {} }, 600);
                         }
@@ -1192,6 +1200,13 @@ function authUser(req) {
 }
 // 🔐 세션 유효성 핑 — 클라가 주기적으로 호출. 토큰이 무효(다른 기기 로그인으로 revoke)면 401 → 클라가 자동 로그아웃.
 app.get('/api/auth/ping', (req, res) => { const me = authUser(req); if (!me) return res.status(401).json({ ok: false }); res.json({ ok: true, name: me }); });
+// 🔐 앱 전용 '기기 세션(device)' 발급 — 유효 로그인 상태(현재 토큰)에서만 호출. 반환 토큰은 단일세션(브라우저 로그인)에 영향받지 않는 상주 토큰.
+//    앱이 이 토큰을 메인프로세스에 영속 저장하고 이후 x-auth-token으로 사용 → 웹에 로그인해도 앱은 같은 계정 유지 → 환자리스트 통일.
+app.post('/api/auth/device-token', (req, res) => {
+    const me = authUser(req); if (!me) return res.status(401).json({ error: '로그인이 필요합니다.' });
+    try { const token = issueToken(me, 'device'); res.json({ ok: true, token, name: me }); }
+    catch (e) { res.status(500).json({ error: (e && e.message) || 'device-token 발급 실패' }); }
+});
 // 자금/민감 엔드포인트 가드: 로그인 필수 + acting user 반환. bodyNameField가 있으면 본문 신원과 토큰 신원 불일치 시 거부.
 function requireUser(req, res) {
     const me = authUser(req);

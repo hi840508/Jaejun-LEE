@@ -14,14 +14,21 @@
     <meta name="apple-mobile-web-app-title" content="Alpha K">
     <link rel="apple-touch-icon" href="/icon-192.png">
     <link rel="icon" href="/icon-512.png" type="image/png">
+    <!-- ⚡ 체감속도: 연결 선점(preconnect/dns-prefetch)로 CDN 핸드셰이크 지연 축소 -->
+    <link rel="dns-prefetch" href="https://cdnjs.cloudflare.com">
+    <link rel="dns-prefetch" href="https://t1.daumcdn.net">
+    <!-- socket.io: 로그인 직후 소켓 연결에 쓰이므로 블로킹 유지(경량) -->
     <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/qrcode@1.4.4/build/qrcode.min.js"></script>
-    <script src="https://t1.daumcdn.net/mapjsapi/bundle/postcode/prod/postcode.v2.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.1/dist/jspdf.plugin.autotable.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <!-- ⚡ 아래 라이브러리는 첫 화면에 불필요(QR·우편번호·PDF·캡처) → defer로 첫 페인트 비차단.
+         전역(QRCode·daum·jsQR·jspdf·html2canvas·pdfjsLib)은 모두 함수/사용자동작 시점에만 호출되며,
+         defer 스크립트는 DOMContentLoaded 이전에 문서순서대로 실행되므로 정의 보장됨(회귀 없음). -->
+    <script src="https://cdn.jsdelivr.net/npm/qrcode@1.4.4/build/qrcode.min.js" defer></script>
+    <script src="https://t1.daumcdn.net/mapjsapi/bundle/postcode/prod/postcode.v2.js" defer></script>
+    <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js" defer></script>
+    <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js" defer></script>
+    <script src="https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.1/dist/jspdf.plugin.autotable.min.js" defer></script>
+    <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js" defer></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" defer></script>
     <!-- 🖋 Pretendard: 현대적 한글 웹폰트 -->
     <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.css">
@@ -1164,8 +1171,112 @@
       /* 접근성 — 모션 최소화 선호 시 비활성 */
       @media (prefers-reduced-motion: reduce){ *, *::before, *::after{ animation-duration:.001ms !important; animation-iteration-count:1 !important; transition-duration:.001ms !important; } }
     </style>
+    <style id="ak-theme-dark">
+    /* ===== 🌙 Alpha K 다크+라임 테마 ===== 스코프: html[data-ak-theme="dark"] (미설정=기존 라이트 보존, 회귀 안전)
+       색 체계: 배경=검정/짙은회색 · 마젠타핑크→#C4E000(노랑라임) · 블루→#22C55E(녹색라임) · 네이비 배경→검정 */
+    html[data-ak-theme="dark"]{
+      color-scheme: dark;
+      --bg-main:#000000; --bg-page:#000000; --panel-bg:#15171b;
+      --text-main:#e7e9ec; --text-sub:#9aa2ac;
+      --primary:#22C55E; --primary-hover:#1fb457; --primary-soft:#13251a;
+      --border-color:#2a2e35;
+      --chrome-bg:#0b0c0e; --chrome-bg2:#121419; --chrome-text:#e7e9ec; --chrome-sub:#9aa2ac; --chrome-border:#23262d;
+      --success:#22C55E; --success-soft:#13251a;
+      --danger:#ff5d7d; --danger-soft:#2a1620;
+      --warning:#e3b341; --warning-soft:#2a2410;
+      --info:#22C55E; --info-soft:#13251a;
+      --accent:#C4E000; --accent-bright:#d6ee3f; --accent-dark:#9fc200;
+      --navy:#0a0b0d; --navy-deep:#000000; --blue:#22C55E;
+      --notify:#C4E000; --notify-soft:#201f10;
+      --app-bg-image:linear-gradient(180deg,#000 0%,#070809 100%);
+      --gradient-btn:linear-gradient(135deg,#c4e000 0%,#a9cf00 100%);
+      --gradient-accent:linear-gradient(145deg,#c4e000 0%,#9fc200 100%);
+      --gradient-surface:linear-gradient(135deg,#15171b 0%,#1a1d22 48%,#131519 100%);
+      --focus-ring:0 0 0 3px rgba(196,224,0,.28);
+      --shadow-accent:0 14px 34px rgba(196,224,0,.14);
+    }
+    html[data-ak-theme="dark"] body{ background:#000 !important; }
+    /* 🔳 모티브: 빈 캔버스의 은은한 도트 그리드 텍스처 */
+    html[data-ak-theme="dark"] #workspace-section{ background:radial-gradient(circle, rgba(255,255,255,.04) 1px, transparent 1.4px) 0 0 / 22px 22px, rgba(8,9,11,0.82) !important; }
+    html[data-ak-theme="dark"] #rc-folder-page,
+    html[data-ak-theme="dark"] #rc-live-viewer{ background:radial-gradient(circle, rgba(255,255,255,.032) 1px, transparent 1.4px) 0 0 / 22px 22px, #0b0b0f !important; }
+    html[data-ak-theme="dark"] ::-webkit-scrollbar-thumb{ background:#333a42; }
+    html[data-ak-theme="dark"] ::-webkit-scrollbar-thumb:hover{ background:#49525c; }
+    /* 패널·모달 표면 */
+    html[data-ak-theme="dark"] .panel{ background:#15171b !important; border-color:#2a2e35 !important; color:var(--text-main); }
+    html[data-ak-theme="dark"] .modal-content,
+    html[data-ak-theme="dark"] .modal-box,
+    html[data-ak-theme="dark"] .drawer-header,
+    html[data-ak-theme="dark"] .messenger-drawer{ background:#15171b !important; color:var(--text-main) !important; }
+    html[data-ak-theme="dark"] .modal-header{ color:var(--text-main) !important; border-color:#2a2e35 !important; }
+    /* 🔲 블로킹 팝업(모달 오버레이) — 완료 전엔 다른 흐름으로 못 넘어가는 작업 → 배경 불투명 딤으로 '현재 작업'에 포커스 */
+    html[data-ak-theme="dark"] .modal-overlay{ background:rgba(0,0,0,0.9) !important; backdrop-filter:blur(4px) !important; }
+    /* 입력 폼 */
+    html[data-ak-theme="dark"] input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]),
+    html[data-ak-theme="dark"] textarea,
+    html[data-ak-theme="dark"] select{ background:#101216 !important; color:var(--text-main) !important; border-color:#2a2e35 !important; }
+    html[data-ak-theme="dark"] input::placeholder,
+    html[data-ak-theme="dark"] textarea::placeholder{ color:#6b7280 !important; }
+    /* 버튼 계열 */
+    html[data-ak-theme="dark"] .btn-secondary{ background:linear-gradient(135deg,#1b1e24,#15171b) !important; color:#e7e9ec !important; border-color:#2a2e35 !important; }
+    html[data-ak-theme="dark"] .btn-outline{ background:#15171b !important; color:#c4e000 !important; border-color:#3c440f !important; }
+    html[data-ak-theme="dark"] .btn-outline:hover{ background:#1c230f !important; border-color:#c4e000 !important; color:#c4e000 !important; }
+    html[data-ak-theme="dark"] .btn-export{ background:#15171b !important; color:#e7e9ec !important; border-color:#2a2e35 !important; }
+    html[data-ak-theme="dark"] .close-btn-x:hover{ background:#23262d !important; color:#e7e9ec !important; }
+    /* 사이드바/상단바 — 완전 검정 계열 */
+    html[data-ak-theme="dark"] .yt-sidebar{ background:#0b0c0e !important; border-right-color:#1f242e !important; }
+    html[data-ak-theme="dark"] .yt-topbar{ background:#0b0c0e !important; border-color:#1f242e !important; color:#e7e9ec !important; }
+    html[data-ak-theme="dark"] .yt-sb-item:hover{ background:#14241a !important; color:#22C55E !important; }
+    html[data-ak-theme="dark"] .yt-sb-item.active{ background:#1c230f !important; color:#c4e000 !important; box-shadow:inset 3px 0 #c4e000 !important; }
+    /* 테이블 */
+    html[data-ak-theme="dark"] table th{ background:#121419 !important; color:#cdd3da !important; border-color:#242830 !important; }
+    html[data-ak-theme="dark"] table td{ border-color:#1f232a !important; color:#d7dbe0 !important; }
+    /* 📄 메인 파일/환자 카드(._sr-file) — 배경=검정에 가까운 회색. 포커스 카드 글씨 영역은 배경색 없이 회색 글씨만. */
+    html[data-ak-theme="dark"] ._sr-file{ background:#16181c !important; border-color:#2a2e35 !important; box-shadow:0 1px 2px rgba(0,0,0,.4),0 6px 18px rgba(0,0,0,.45) !important; }
+    html[data-ak-theme="dark"] ._sr-file ._pt-thumb{ background:#0e0f12 !important; }
+    html[data-ak-theme="dark"] ._sr-file:hover{ border-color:#c4e000 !important; }
+    html[data-ak-theme="dark"] ._sr-file[style*="outline"]{ outline-color:#c4e000 !important; }
+    html[data-ak-theme="dark"] ._sr-fn{ color:#d7dbe0 !important; }
+    html[data-ak-theme="dark"] ._sr-sub{ color:#8b929b !important; }
+    html[data-ak-theme="dark"] ._sr-ptfoot{ background:transparent !important; }
+    </style>
+    <script>
+      /* 🌙 테마 적용(첫 페인트 전 동기 실행) — 기본 다크. localStorage 'ak_theme'='light'면 라이트 복귀(회귀 안전장치). */
+      (function(){ try{ var t=localStorage.getItem('ak_theme'); if(t!=='light') document.documentElement.setAttribute('data-ak-theme','dark'); }catch(_){ try{ document.documentElement.setAttribute('data-ak-theme','dark'); }catch(__){} }
+        window.akToggleTheme=function(){ try{ var dark=document.documentElement.getAttribute('data-ak-theme')==='dark'; var nx=dark?'light':'dark'; if(nx==='dark') document.documentElement.setAttribute('data-ak-theme','dark'); else document.documentElement.removeAttribute('data-ak-theme'); try{ localStorage.setItem('ak_theme', nx); }catch(_){} var b=document.getElementById('ak-theme-btn'); if(b) b.textContent=(nx==='dark'?'🌙 다크':'☀️ 라이트'); }catch(_){} };
+        document.addEventListener('DOMContentLoaded', function(){ try{ if(document.getElementById('ak-theme-btn')) return; var b=document.createElement('button'); b.id='ak-theme-btn'; b.type='button'; b.textContent=(document.documentElement.getAttribute('data-ak-theme')==='dark'?'🌙 다크':'☀️ 라이트'); b.title='다크/라이트 테마 전환'; b.style.cssText='position:fixed;left:10px;bottom:10px;z-index:2147483000;padding:7px 11px;border-radius:999px;border:1px solid #2a2e35;background:#15171b;color:#c4e000;font:600 12px/1 inherit;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.4);opacity:.82;'; b.onclick=window.akToggleTheme; document.body.appendChild(b); }catch(_){} });
+      })();
+    </script>
 </head>
 <body>
+    <!-- ⚡ 즉시 부트 스플래시 — HTML 파싱 직후 즉시 페인트되어 '흰 화면'을 덮음. DOM 준비되면 자연 페이드아웃. -->
+    <style>
+        #boot-splash{position:fixed;inset:0;z-index:2147483600;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px;
+            background:linear-gradient(180deg,#ffffff 0%,#f4f7fa 100%);transition:opacity .42s ease;opacity:1;
+            font-family:'Pretendard',system-ui,-apple-system,'Segoe UI',sans-serif;-webkit-font-smoothing:antialiased;}
+        #boot-splash .bs-logo{height:54px;width:auto;max-width:240px;}
+        #boot-splash .bs-word{font-size:24px;font-weight:900;color:#172b43;letter-spacing:-.5px;}
+        #boot-splash .bs-ring{width:38px;height:38px;border-radius:50%;border:3px solid #e6eaf1;border-top-color:#172b43;animation:bsspin .8s linear infinite;}
+        #boot-splash .bs-tip{font-size:12.5px;color:#8a97a6;font-weight:600;letter-spacing:.2px;}
+        @keyframes bsspin{to{transform:rotate(360deg)}}
+        @media (prefers-reduced-motion:reduce){#boot-splash .bs-ring{animation-duration:2.2s}#boot-splash{transition:none}}
+    </style>
+    <div id="boot-splash" role="status" aria-label="불러오는 중">
+        <img class="bs-logo" src="/icon-512.png" alt="Alpha K" onerror="this.style.display='none';var w=this.parentNode.querySelector('.bs-word');if(w)w.style.display='block';">
+        <div class="bs-word" style="display:none;">Alpha K</div>
+        <div class="bs-ring"></div>
+        <div class="bs-tip">Alpha K 불러오는 중…</div>
+    </div>
+    <script>
+        (function(){
+            var s=document.getElementById('boot-splash'); if(!s) return; var done=false;
+            function hide(){ if(done) return; done=true; s.style.opacity='0'; setTimeout(function(){ try{ s.remove(); }catch(_){ try{ s.style.display='none'; }catch(__){} } }, 460); }
+            window.__hideBootSplash=hide;   // 앱이 '진짜 준비됨'을 알릴 때 호출 가능(선택)
+            if(document.readyState==='interactive'||document.readyState==='complete'){ setTimeout(hide,220); }
+            else { document.addEventListener('DOMContentLoaded', function(){ setTimeout(hide,220); }); }
+            setTimeout(hide, 8000);   // 🛟 안전장치: 어떤 경우에도 8초 후 반드시 제거(스플래시 영구 잔존 방지)
+        })();
+    </script>
     <div class="login-wrap" id="login-wrap" style="padding-bottom:calc(40px + env(safe-area-inset-bottom,0px));">
         <div class="panel" id="login-section" style="max-width: 400px; margin: 40px auto; width: 100%; border: none; box-shadow: 0 10px 25px rgba(0,0,0,0.05);">
             <div style="text-align:center; margin-bottom:20px;">
@@ -3239,6 +3350,9 @@
         // 🔐 세션 토큰: 로그인 시 저장 → 모든 Alpha K API 요청에 x-auth-token 헤더 자동 첨부(자금 엔드포인트가 본문 신원 대신 토큰으로 사용자 판정 → 위조/탈취 차단).
         //  토큰은 서버 sessions 테이블에 영속되어 자동로그인/서버재시작 후에도 유효.
         window.EARTH_TOKEN = localStorage.getItem('earth_token') || '';
+        // 🔐 [웹·앱 통일] 앱(설치형)에서 메인프로세스에 영속된 'device 토큰'이 있으면 세션토큰으로 우선 채택
+        //    → 브라우저에 로그인해도(단일세션) 앱은 같은 계정 유지 → 환자리스트 항상 동일. (웹·구버전 앱엔 deviceToken 미존재 → 무영향)
+        try{ if(window.rayApp && window.rayApp.deviceToken){ const _dt=String(window.rayApp.deviceToken||''); if(_dt){ window.EARTH_TOKEN=_dt; try{ localStorage.setItem('earth_token', _dt); }catch(_){} } } }catch(_){}
         window.setEarthToken = function(tok){ window.EARTH_TOKEN = tok || ''; if(tok) localStorage.setItem('earth_token', tok); else localStorage.removeItem('earth_token'); try{ if(tok && window.__alphakRegisterFcm){ window.__alphakFcmTries=0; window.__alphakRegisterFcm(); } }catch(_){} try{ if(tok && window.__alphakBeacon) window.__alphakBeacon(); }catch(_){} };
         // 🔗 [앱 핸드오프] alphak://call?...&token=... 로 앱(통화전용모드)이 열릴 때 URL에 ?rtok=<token>(+room/mode)을 달고 들어오면
         //    재로그인 없이 그 토큰으로 세션 승계 → 설치와 동시에 바로 그 통화/원격에 연결. (설치형 '화상앱'=Alpha K 통화모드)
@@ -3938,7 +4052,7 @@
             modal.style.display = 'flex';
         }
 
-        function logout() { _postAuthToParent(null); try{ if(window.EARTH_TOKEN) fetch(`${API_URL}/api/auth/logout`, { method:'POST', headers:{ 'x-auth-token': window.EARTH_TOKEN } }); }catch(_){} setEarthToken(''); localStorage.removeItem('earth_auto_login'); isAdmin = false; currentUser = null; try{ document.body.classList.remove('app-authed'); }catch(_){}
+        function logout() { _postAuthToParent(null); try{ if(window.EARTH_TOKEN) fetch(`${API_URL}/api/auth/logout`, { method:'POST', headers:{ 'x-auth-token': window.EARTH_TOKEN } }); }catch(_){} try{ if(window.rayApp && window.rayApp.saveDeviceToken) window.rayApp.saveDeviceToken(''); }catch(_){}   /* 🔐 [웹·앱 통일] 명시적 로그아웃 시 앱 상주 device 토큰도 제거(자동 재로그인 방지) */ setEarthToken(''); localStorage.removeItem('earth_auto_login'); isAdmin = false; currentUser = null; try{ document.body.classList.remove('app-authed'); }catch(_){}
             // 🔓 reload 전/후 모두 입력 가능하도록 보장(앱에서 reload가 늦거나 soft-logout이어도 로그인 칸 활성화)
             try{ window._clearStuckOverlays && window._clearStuckOverlays(); }catch(_){}
             try{ const ws=document.getElementById('workspace-section'); if(ws) ws.style.display='none'; const ls=document.getElementById('login-section'); if(ls) ls.style.display='block'; const lw=document.getElementById('login-wrap'); if(lw) lw.style.display='block'; }catch(_){}
@@ -5868,6 +5982,21 @@
             try{ window.__selectedPatientKey=key; window.__selectedPatient=(window.__sbPatients||[]).find(p=>p.patientKey===key)||{patientKey:key}; }catch(_){}
             // 🔄 뷰어가 '다른 환자'로 떠 있으면 환자 전환 시 뷰어를 새로 시작(이전 환자 3D 데이터 잔존 방지)
             try{ if(window.__rcViewerDock && window.__rcLV && window.__rcLV.ov && document.body.contains(window.__rcLV.ov) && !window.__rcLV.ov.__lvDead && window.__rcViewerPatientKey && window.__rcViewerPatientKey!==key && window.__rcLV.reset){ window.__rcLV.reset(); } window.__rcViewerPatientKey=key; }catch(_){}
+            // 🖥 [환자 버튼 = 파일카드 다시 보이기] 라이브 뷰어가 '큰 화면'(전체/.yt-main/최대화 또는 독인데 그리드 접힘)으로 떠 있으면,
+            //    환자 버튼을 누르면 뷰어는 유지한 채 아래로 '도킹'하고 위에 파일카드 그리드를 띄워 파일을 뷰어에 추가할 수 있게 함.
+            //    (CT 더블클릭의 기본 큰 사이즈는 그대로 두고, 이 버튼으로만 카드가 보이도록 크기가 바뀜.)
+            try{
+                const _lv=window.__rcLV;
+                const _alive=_lv && _lv.ov && document.body.contains(_lv.ov) && !_lv.ov.__lvDead && _lv.ov.style.display!=='none' && !_lv.ov.__lvHidden;
+                const _panelUp=!!document.getElementById('rc-folder-page');   // 독 fit이 그리드를 못 찾으면 뷰어가 닫히므로(6375), 패널이 떠 있을 때만 전환
+                if(_alive && _panelUp){
+                    try{ if(_lv.ov.__lvMaxed) _lv.ov.__lvMaxed=false; }catch(_){}   // 최대화면 해제(그리드가 가려지지 않게)
+                    if(!window.__rcViewerDock){ window.__rcViewerDock=true; document.body.classList.add('rc-vdock'); try{ window._rcEnsureDockSplitter&&window._rcEnsureDockSplitter(); }catch(_){} try{ window._rcDockStart&&window._rcDockStart(); }catch(_){} }
+                    const _cur=parseInt(document.documentElement.style.getPropertyValue('--rc-dock-grid-h')||'0',10)||0;
+                    if(_cur<=40) document.documentElement.style.setProperty('--rc-dock-grid-h','300px');   // 접혀 있으면 카드가 보이는 높이로 복원(사용자가 키운 높이는 유지)
+                    try{ if(window.__rcFitViewer){ window.__rcFitViewer(); setTimeout(window.__rcFitViewer,140); setTimeout(window.__rcFitViewer,380); } }catch(_){}
+                }
+            }catch(_){}
             // 📋 의뢰서(우측 패널)가 열려 있으면 선택 환자로 주문 정보 자동 재입력
             try{ if(document.getElementById('rx-form-modal') && window.rxAutofillSelectedPatient){ setTimeout(()=>{ try{ window.rxAutofillSelectedPatient(); }catch(_){} }, 60); } }catch(_){}
             // ☁️ 클라우드 보기 중이어도 환자 클릭 시 해당 환자 파일로 전환(클릭 먹통 수정). _sfShowPatient가 클라우드→환자뷰 전환.
@@ -6225,7 +6354,7 @@
                 +'• 기본 <b style="color:#c6d2e2;">무료 100MB</b> 내 자동 동기화되며, 용량이 차면 경로바 버튼이 <b style="color:#c6d2e2;">☁＋ 용량 추가</b> 로 바뀝니다.<br>'
                 +'• 폴더 연결을 해제해도 <b style="color:#c6d2e2;">이미 동기화된 클라우드 영상은 계속</b> 보입니다.'
                 +'</div></div>'; return; }
-            list.innerHTML=items.map(p=>{ const sx=String(p.sex||'').toUpperCase(); const bg=sx==='M'?'#3b82f6':(sx==='F'?'#ec4899':'#334155'); const ini=(String(p.name||'·').trim()[0]||'·'); const meta=_sa(p.dob,p.sex);
+            list.innerHTML=items.map(p=>{ const sx=String(p.sex||'').toUpperCase(); const bg='#3a3f46'; const ini=(String(p.name||'·').trim()[0]||'·'); const meta=_sa(p.dob,p.sex);
                 return '<div class="_sbpt" data-key="'+E(p.patientKey)+'" style="display:flex;align-items:center;gap:9px;padding:9px 10px;border:1px solid #e6edf4;border-radius:11px;background:#fff;cursor:pointer;transition:background .12s,border-color .12s;">'
                     +'<div style="flex:none;width:34px;height:34px;border-radius:50%;background:'+bg+';color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:14px;">'+E(ini)+'</div>'
                     +'<div style="flex:1;min-width:0;"><div style="font-weight:800;font-size:13px;color:#e8edf5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">'+E(p.name||'(이름없음)')+(meta?(' <span style="font-size:10px;color:#9fb0c7;font-weight:600;">('+E(meta)+')</span>'):'')+'</div><div style="font-size:10.5px;color:#8ea2bd;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">'+(p.patientId?('ID '+E(p.patientId)):'')+'</div></div>'
@@ -6581,12 +6710,16 @@
                             }
                             const url=await _presign(ref.rpath);
                             if(!url){ reply(null,'클라우드 파일 URL을 가져오지 못했습니다.'); return; }
-                            const nm=String(ref.rpath).split('/').pop(); const low=nm.toLowerCase(); let payload;
+                            const nm=String(ref.rpath).split('/').pop(); const low=nm.toLowerCase(); let payload; let outUrl=url;
                             if(/\.(ply|stl|obj|glb|gltf)$/.test(low)) payload={ type:'RAYCLOUD_LOAD_MESH', urls:[url], names:[nm] };
                             else if(RC_DCM_RE.test(low)) payload={ type:'RAYCLOUD_LOAD_DICOM', urls:[url], name:nm };   // 단일 DICOM도 뷰어가 디코드(2D 이미지 디코드 아님)
                             else if(RC_IMG_RE.test(low)) payload={ type:'RAYCLOUD_LOAD_2D', url:url, name:nm };
-                            else payload={ type:'RAYCLOUD_LOAD_IMAGE', url:url, name:nm };
-                            try{ (window.__rcViewerUrls=window.__rcViewerUrls||[]).push(url); }catch(_){}
+                            else {
+                                // 📄 PDF·문서(클라우드 전용): 원격 프리사인 URL을 뷰어 iframe에 '직접' 넣으면 교차오리진·Content-Disposition(첨부)·octet-stream(업로드 mime 누락)으로 "로드 못함" 오류가 난다. → 로컬 파일처럼 fetch로 받아 ★정확한 mime의 동일 오리진 blob★으로 변환해 연다(앱 PDFium/브라우저 공통 안정). 실패 시 원본 URL 폴백.
+                                try{ const resp=await fetch(url); if(resp&&resp.ok){ let blob=await resp.blob(); const _ext=(low.split('.').pop()||''); const _mt={pdf:'application/pdf',html:'text/html',htm:'text/html',txt:'text/plain',md:'text/plain',csv:'text/csv'}[_ext]; if(_mt && blob.type!==_mt){ try{ blob=blob.slice(0, blob.size, _mt); }catch(_){} } outUrl=URL.createObjectURL(blob); } }catch(_){}
+                                payload={ type:'RAYCLOUD_LOAD_IMAGE', url:outUrl, name:nm };
+                            }
+                            try{ (window.__rcViewerUrls=window.__rcViewerUrls||[]).push(outUrl); }catch(_){}
                             reply(payload);
                         }catch(e){ reply(null, String((e&&e.message)||e)); }
                         return;
@@ -6747,7 +6880,7 @@
                 const crumb = (path.length
                         ? ('<span class="_sf-crumb" data-i="-1" style="cursor:pointer;color:#0f2f52;font-weight:700;">'+_rootLbl+'</span>'+path.map((seg,i)=>' <span style="color:#c4c9d0;font-weight:500;">›</span> <span class="_sf-crumb" data-i="'+i+'" style="cursor:pointer;'+(i===path.length-1?'font-weight:800;color:#0f172a;':'color:#334155;')+'">'+_sfEsc(seg)+'</span>').join(''))
                         : (window.__sfPatientFilter
-                            ? (function(){ var p=window.__selectedPatient||{}; var sx=String(p.sex||'').toUpperCase(); var bg=sx==='M'?'#3b82f6':(sx==='F'?'#ec4899':'#64748b'); var ini=(String(p.name||'·').trim()[0]||'·');
+                            ? (function(){ var p=window.__selectedPatient||{}; var sx=String(p.sex||'').toUpperCase(); var bg='#3a3f46'; var ini=(String(p.name||'·').trim()[0]||'·');
                                 var dd=String(p.dob||'').replace(/[^0-9]/g,''); var dobF=dd.length>=8?(dd.slice(0,4)+'.'+dd.slice(4,6)+'.'+dd.slice(6,8)):'';
                                 var sexL=({M:'남',F:'여'})[sx]||''; var age=''; if(dd.length>=8){ var y=+dd.slice(0,4),mo=+dd.slice(4,6),da=+dd.slice(6,8); var n=new Date(); var a=n.getFullYear()-y; if(n.getMonth()+1<mo||(n.getMonth()+1===mo&&n.getDate()<da))a--; if(a>=0&&a<150)age=a+'세'; }
                                 var meta=[sexL,age].filter(Boolean).join(' · ');
@@ -7760,7 +7893,7 @@
                     window.__sfPtMapPromise=(async()=>{
                         const byKey={}, byName={}; let pts=[]; try{ pts=(await (await fetch(API_URL+'/api/pms/patients')).json()).items||[]; }catch(_){}
                         const results=await Promise.all((pts||[]).map(p=>fetch(API_URL+'/api/pms/patients/'+encodeURIComponent(p.patientKey)+'/files').then(r=>r.json()).then(d=>({p, files:(d&&d.files)||[]})).catch(()=>({p, files:[]}))));   // ⚡ 병렬 조회
-                        for(const it of results){ const p=it.p, files=it.files; const sx=String(p.sex||'').toUpperCase(); const info={key:p.patientKey, name:p.name||'', bg:(sx==='M'?'#3b82f6':(sx==='F'?'#ec4899':'#111827')), patientId:p.patientId||'', dob:p.dob||'', sex:p.sex||''};
+                        for(const it of results){ const p=it.p, files=it.files; const sx=String(p.sex||'').toUpperCase(); const info={key:p.patientKey, name:p.name||'', bg:'#3a3f46', patientId:p.patientId||'', dob:p.dob||'', sex:p.sex||''};
                             for(const f of files){ const rp=String(f.rpath||''); if(rp) byKey[String(f.rootId||'')+'|'+rp]=info; const bn=(rp||String(f.fname||'')).split('/').pop(); if(bn){ byName[bn.toLowerCase()+'|'+(Number(f.size)||0)]=info; if(byName[bn.toLowerCase()]===undefined) byName[bn.toLowerCase()]=info; } } }
                         window.__sfPtMap={byKey:byKey, byName:byName}; window.__sfPtMapAt=Date.now(); window.__sfPtMapPromise=null; return window.__sfPtMap;
                     })();
@@ -7771,9 +7904,9 @@
             window.__sfPtFooterHTML=function(info){ if(!info||!info.name) return '';
                 const ESC=(typeof _sfEsc==='function')?_sfEsc:(s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])));
                 const _dd=String(info.dob||'').replace(/[^0-9]/g,''); let _age=''; if(_dd.length>=8){ const _y=+_dd.slice(0,4),_mo=+_dd.slice(4,6),_da=+_dd.slice(6,8); const _n=new Date(); let _a=_n.getFullYear()-_y; if(_n.getMonth()+1<_mo||(_n.getMonth()+1===_mo&&_n.getDate()<_da))_a--; if(_a>=0&&_a<150)_age=_a+'세'; }
-                return '<div class="_sr-ptfoot" style="padding:7px 10px 8px;text-align:center;background:'+info.bg+';">'
-                    +'<div style="font-size:10.5px;font-weight:700;color:rgba(255,255,255,.82);letter-spacing:.03em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">'+(info.patientId?('ID '+ESC(info.patientId)):'&nbsp;')+'</div>'
-                    +'<div style="font-size:13.5px;font-weight:800;color:#fff;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">'+ESC(info.name)+(_age?(' <span style="font-size:11.5px;font-weight:600;color:rgba(255,255,255,.88);">'+ESC(_age)+'</span>'):'')+'</div>'
+                return '<div class="_sr-ptfoot" style="padding:7px 10px 8px;text-align:center;">'
+                    +'<div class="_sr-sub" style="font-size:10.5px;font-weight:700;color:#8b929b;letter-spacing:.03em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">'+(info.patientId?('ID '+ESC(info.patientId)):'&nbsp;')+'</div>'
+                    +'<div class="_sr-fn" style="font-size:13.5px;font-weight:800;color:#374151;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">'+ESC(info.name)+(_age?(' <span style="font-size:11.5px;font-weight:600;color:#9aa2ac;">'+ESC(_age)+'</span>'):'')+'</div>'
                 +'</div>';
             };
             // 🧑‍⚕️ 환자 연결(드래그) 직후, 새로고침 없이 전체취합 카드 푸터만 제자리로 환자정보 교체. 역인덱스 캐시 무효화→재조회 후 매칭 카드 패치.
@@ -7878,13 +8011,14 @@
                     if(_pinfo&&_pinfo.name){
                         const _dd=String(_pinfo.dob||'').replace(/[^0-9]/g,''); let _age=''; if(_dd.length>=8){ const _y=+_dd.slice(0,4),_mo=+_dd.slice(4,6),_da=+_dd.slice(6,8); const _n=new Date(); let _a=_n.getFullYear()-_y; if(_n.getMonth()+1<_mo||(_n.getMonth()+1===_mo&&_n.getDate()<_da))_a--; if(_a>=0&&_a<150)_age=_a+'세'; }
                         // 🧑‍⚕️ 성별 색상 정보칸 — 1줄: ID / 2줄: 이름 나이 (아바타·성별글씨·생년월일 제거)
-                        _body='<div style="padding:7px 10px 8px;text-align:center;background:'+_pinfo.bg+';">'
-                            +'<div style="font-size:10.5px;font-weight:700;color:rgba(255,255,255,.82);letter-spacing:.03em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">'+(_pinfo.patientId?('ID '+ESC(_pinfo.patientId)):'&nbsp;')+'</div>'
-                            +'<div style="font-size:13.5px;font-weight:800;color:#fff;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">'+ESC(_pinfo.name)+(_age?(' <span style="font-size:11.5px;font-weight:600;color:rgba(255,255,255,.88);">'+ESC(_age)+'</span>'):'')+'</div>'
+                        // 🧑‍⚕️ 모티브: 성별 색상 배경 제거 → 글씨 영역은 배경 없이 회색 글씨만(카드에 자연스럽게 어울림)
+                        _body='<div style="padding:7px 10px 8px;text-align:center;">'
+                            +'<div class="_sr-sub" style="font-size:10.5px;font-weight:700;color:#8b929b;letter-spacing:.03em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">'+(_pinfo.patientId?('ID '+ESC(_pinfo.patientId)):'&nbsp;')+'</div>'
+                            +'<div class="_sr-fn" style="font-size:13.5px;font-weight:800;color:#374151;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">'+ESC(_pinfo.name)+(_age?(' <span style="font-size:11.5px;font-weight:600;color:#9aa2ac;">'+ESC(_age)+'</span>'):'')+'</div>'
                         +'</div>';
                     } else {
-                        _body='<div style="padding:7px 9px 2px;font-size:11.5px;font-weight:600;color:#374151;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;">'+ESC(label)+'</div>'
-                            +'<div style="padding:0 9px 7px;font-size:10px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;">'+ESC(sub||' ')+'</div>';
+                        _body='<div class="_sr-fn" style="padding:7px 9px 2px;font-size:11.5px;font-weight:600;color:#374151;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;">'+ESC(label)+'</div>'
+                            +'<div class="_sr-sub" style="padding:0 9px 7px;font-size:10px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;">'+ESC(sub||' ')+'</div>';
                     }
                     return '<div class="_sr-file" draggable="true" data-rootid="'+ESC(it.rootId)+'" data-rpath="'+ESC(rpath)+'" data-cloud="'+(_cld&&!_loc?'1':'')+'" data-cloudrp="'+ESC(it.cloudRpath||'')+'" data-mime="'+ESC(it.mime||'')+'" data-size="'+(Number(it.size)||0)+'" data-type="'+ESC(isSeries?'dicom':(function(){ try{ return _sfType(it.mime,nm); }catch(_){ return 'other'; } })())+'" data-mtime="'+(Number(it.mtime)||0)+'" data-fname="'+ESC(nm)+'" title="'+ESC(sub+'/'+nm)+'" style="position:relative;overflow:hidden;background:#fff;border:1px solid #d4dde8;border-radius:14px;cursor:pointer;display:flex;flex-direction:column;'+_op+'box-shadow:0 1px 2px rgba(16,34,54,.05),0 5px 16px rgba(16,34,54,.08);">'
                         +'<div class="_pt-thumb" style="position:relative;width:100%;padding-top:100%;background:#eef4f8;">'+(isSeries?('<span style="position:absolute;top:7px;left:32px;z-index:3;font-size:9px;font-weight:800;color:#fff;background:#0d9488;border-radius:5px;padding:1px 6px;">'+it.series+'컷</span>'):'')+'<div class="_pt-ic" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;">'+(typeof _sfFileTile==='function'?_sfFileTile(nm):'')+'</div>'
@@ -8806,6 +8940,20 @@
             _postAuthToParent(data);   // ★Alpha K 일원화★ 부모 앱에 로그인 상태 통지(세션복원 포함 — 모든 로그인이 여기로 수렴)
             // 🖥 RAY 데스크톱 앱에서 실행 중이면 앱(메인)을 Alpha K에 연결 → 원격제어 '입력 주입' 활성화(설치형 앱 = 제어까지 가능)
             try { if(window.rayApp && window.rayApp.link){ window.rayApp.link(data.token || window.EARTH_TOKEN || localStorage.getItem('earth_token') || '', data.name); } } catch(_){}
+            // 🔐 [웹·앱 통일] 앱이 기기토큰을 지원하면: 단일세션 예외인 '상주 device 토큰'을 발급받아 메인프로세스에 영속 저장 +
+            //    현재 세션토큰을 그걸로 교체 → 이후 브라우저에 로그인해도 앱은 같은 계정 유지(환자리스트 통일). 이미 device로 로그인이면 생략.
+            try {
+                if(window.rayApp && window.rayApp.saveDeviceToken && !window.__deviceTokenMinting){
+                    const _curTok = window.EARTH_TOKEN || data.token || localStorage.getItem('earth_token') || '';
+                    const _haveDev = String((window.rayApp.deviceToken)||'');
+                    if(_curTok && _curTok !== _haveDev){
+                        window.__deviceTokenMinting = true;
+                        fetch(API_URL + '/api/auth/device-token', { method:'POST', headers:{ 'x-auth-token': _curTok } })
+                            .then(r=>r.json()).then(d=>{ if(d && d.token){ try{ window.rayApp.saveDeviceToken(d.token); }catch(_){} try{ setEarthToken(d.token); }catch(_){} } })
+                            .catch(()=>{}).finally(()=>{ window.__deviceTokenMinting = false; });
+                    }
+                }
+            } catch(_){}
             // 앱에서 실행 중이면 'PC 앱 다운로드' 메뉴 숨김(이미 앱)
             try { if(window.rayApp){ const _ad=document.getElementById('sb-app-download'); if(_ad) _ad.style.display='none'; } } catch(_){}
             // 💳 로그인 후 초기 카드 등록 안내(카드결제 활성 + 미등록 + 최근 '나중에' 아님). 가입 직후 백업카드 안내와 중복 방지됨.
