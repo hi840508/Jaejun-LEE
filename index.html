@@ -8188,9 +8188,11 @@
                 const mainFixed=!!(mainRoot&&mainRoot.fixed);   // 앱=OS 고정 Alpha K(변경불가), 웹=사용자 지정(변경가능)
                 // 🗂 상단 바 제거(사용자 요청) — 폴더 목록은 '드라이브 ▼ 드롭다운'에서만. 내 컴퓨터 뷰는 파일만 깔끔히 표시.
                 const bar='';
-                // ⚡ 성능: 직전 walk 결과 캐시(60초)가 있으면 '불러오는 중' 문구를 띄우지 않음(환자 들어갔다 나오기 등 재진입이 즉시).
-                const _sfWalkFresh=(function(){ try{ var c=window.__sfWalkCache; return !!(c && (Date.now()-c.at)<180000); }catch(_){ return false; } })();
-                if(!_sfWalkFresh) grid.innerHTML=bar+'<div style="padding:34px;text-align:center;color:#64748b;font-size:14px;">모든 폴더에서 파일을 불러오는 중…</div>';
+                // ⚡ 즉시 렌더: 직전 렌더 HTML 캐시(같은 폴더집합·3분)가 있으면 '즉시' 그려 재진입 대기 0 → 아래에서 조용히 갱신(깜빡임 없음).
+                const _rkeyNow=(roots||[]).filter(r=>r&&r.connected).map(r=>String(r.id)).sort().join(',');
+                const _htmlC=window.__sfRenderHtmlCache;
+                if(_htmlC && _htmlC.key===_rkeyNow && (Date.now()-_htmlC.at)<180000){ grid.innerHTML=_htmlC.html; }
+                else { const _sfWalkFresh=(function(){ try{ var c=window.__sfWalkCache; return !!(c && (Date.now()-c.at)<180000); }catch(_){ return false; } })(); if(!_sfWalkFresh) grid.innerHTML=bar+'<div style="padding:34px;text-align:center;color:#64748b;font-size:14px;">모든 폴더에서 파일을 불러오는 중…</div>'; }
                 const _reconnect=async(rid)=>{ try{ if(R.setActiveRoot) await R.setActiveRoot(rid); const ok=R.ensureAccess?await R.ensureAccess():false; if(ok){ showToast('✅ 연결됨'); _sfRenderMergedLocal(ov); } else showToast('연결 권한이 거부되었습니다. 폴더를 다시 선택해 주세요.'); }catch(_){ showToast('재연결 실패'); } };
                 const wireBar=()=>{ grid.querySelectorAll('._ml-folder').forEach(el=>{ const rid=el.getAttribute('data-rootid'); const conn=el.getAttribute('data-conn')==='1';
                     el.addEventListener('click',async(e)=>{ if(e.target.closest('._ml-setmain')) return; if(!conn || e.target.closest('._ml-recon')){ await _reconnect(rid); return; } try{ await window._sfOpenFolderInExplorer(rid, el.getAttribute('data-name')||''); }catch(_){} });
@@ -8266,7 +8268,9 @@
                 if(useDate){ const groups=[]; const gmap={}; all.forEach(it=>{ const k=_key(it.mtime); if(!gmap[k]){ gmap[k]={label:_tsLabel(it.mtime),items:[]}; groups.push(gmap[k]); } gmap[k].items.push(it); });
                     body=groups.map(g=>'<div class="_sf-sec"><div class="_sf-sechead-plain" style="font-weight:800;font-size:14px;color:#334155;padding:14px 2px 8px;">'+ESC(g.label)+'</div><div class="_sf-secgrid" style="'+secStyle+'">'+g.items.map(card).join('')+'</div></div>').join('');
                 } else { body='<div class="_sf-secgrid" style="'+secStyle+'">'+all.map(card).join('')+'</div>'; }
-                grid.innerHTML=bar+(all.length>=3000*Math.max(1,connRoots.length)?'<div style="font-size:12px;color:#94a3b8;margin:0 2px 8px;">일부 항목이 생략되었습니다.</div>':'')+body;
+                const _finalHtml=bar+(all.length>=3000*Math.max(1,connRoots.length)?'<div style="font-size:12px;color:#94a3b8;margin:0 2px 8px;">일부 항목이 생략되었습니다.</div>':'')+body;
+                grid.innerHTML=_finalHtml;
+                try{ window.__sfRenderHtmlCache={ key:_wkey, at:Date.now(), html:_finalHtml }; }catch(_){}   // ⚡ 다음 재진입 즉시표시용 캐시
                 wireBar();
                 // (환자 정보는 카드 푸터에 동기 표시 — 깜빡이던 오버레이 뱃지 제거)
                 // 📎 폴더뷰와 '동일 동작'으로 통일(루트-인식): 클릭=선택 · 더블클릭=미리보기 · ⋯=메뉴 · 드래그=첨부
@@ -8570,7 +8574,7 @@
             };
             // 🗑 공용 물리삭제 — descs[{rootId,rpath,cloud}] : .dcm=폴더 내 전체 슬라이스, 일반=단일, 클라우드=미러(시리즈 일괄).
             //    opts.indexAlways=true면(환자그리드) 물리삭제 실패(원본 없음/고스트)여도 PMS 인덱스에서 제거 → 더미 카드 정리. {ok,fail,removed,lastErr}
-            window._sfPhysicalDelete = async function(descs, opts){ try{ window.__sfWalkCache=null; window.__sfCloudListCache=null; }catch(_){}   // ⚡ 삭제 → 캐시 무효화
+            window._sfPhysicalDelete = async function(descs, opts){ try{ window.__sfWalkCache=null; window.__sfCloudListCache=null; window.__sfRenderHtmlCache=null; }catch(_){}   // ⚡ 삭제 → 캐시 무효화
                 opts=opts||{}; const R2=window.RCFolder; let ok=0, fail=0, removed=0, lastErr='';
                 for(const d of (descs||[])){
                     const parts=String(d.rpath||'').split('/'); const fn=parts.pop(); const isDcm=/\.dcm$/i.test(fn); let deleted=false;
@@ -8603,7 +8607,7 @@
                 let icon=null; try{ const t=e&&e.target; const card=(t&&t.closest)?t.closest('._sr-file,._pt-file,.rc-gf,.rc-serf,.rc-clview,.rc-gfd'):null; const im=card&&card.querySelector('img'); if(im&&im.src&&String(im.src).slice(0,5)==='data:') icon=im.src; }catch(_){}
                 window.rayApp.fs.startDrag(items, icon); try{ if(e) e.preventDefault(); }catch(_){} return true; }catch(_){ return false; } };
             // 📥 OS 파일 드롭 → 주 폴더에 저장(등록). 드래그로 추가되는 파일은 항상 주 폴더 경로로.
-            window._sfWriteFilesToMain = async function(fileList){ try{ window.__sfWalkCache=null; window.__sfCloudListCache=null; }catch(_){}   /* ⚡ 파일 추가 → 캐시 무효화 */ const files=[].slice.call(fileList||[]); if(!files.length) return; const R=window.RCFolder; if(!R){ showToast('폴더가 연결되지 않았습니다.'); return; } const mid=await window._sfMainRootId(); if(!mid){ showToast('주 폴더가 없습니다. 먼저 폴더를 지정하세요.'); return; } showToast('주 폴더에 추가 중… ('+files.length+'개)'); let ok=0; try{ if(R.setActiveRoot) await R.setActiveRoot(mid); }catch(_){} for(const f of files){ try{ if(R.writeFileAt){ await R.writeFileAt([], f.name, f); ok++; } }catch(_){} } showToast(ok?('📥 주 폴더에 추가: '+ok+'개'):'추가 실패'); try{ if(R.scanPatients) R.scanPatients(); }catch(_){} try{ if(window.__sfRender) window.__sfRender(); }catch(_){} try{ if(ok && window.syncAllFolders) window.syncAllFolders('drop'); }catch(_){} };
+            window._sfWriteFilesToMain = async function(fileList){ try{ window.__sfWalkCache=null; window.__sfCloudListCache=null; window.__sfRenderHtmlCache=null; }catch(_){}   /* ⚡ 파일 추가 → 캐시 무효화 */ const files=[].slice.call(fileList||[]); if(!files.length) return; const R=window.RCFolder; if(!R){ showToast('폴더가 연결되지 않았습니다.'); return; } const mid=await window._sfMainRootId(); if(!mid){ showToast('주 폴더가 없습니다. 먼저 폴더를 지정하세요.'); return; } showToast('주 폴더에 추가 중… ('+files.length+'개)'); let ok=0; try{ if(R.setActiveRoot) await R.setActiveRoot(mid); }catch(_){} for(const f of files){ try{ if(R.writeFileAt){ await R.writeFileAt([], f.name, f); ok++; } }catch(_){} } showToast(ok?('📥 주 폴더에 추가: '+ok+'개'):'추가 실패'); try{ if(R.scanPatients) R.scanPatients(); }catch(_){} try{ if(window.__sfRender) window.__sfRender(); }catch(_){} try{ if(ok && window.syncAllFolders) window.syncAllFolders('drop'); }catch(_){} };
             // 💾 다른 이름으로 저장하기 — 탐색기 저장 위치/이름 선택(showSaveFilePicker). 미지원 시 기본 다운로드 폴백. 클라우드·로컬 공통.
             window._sfDownloadDesc = async function(d){ try{ const name=String(d.rpath||'file').split('/').pop(); const resolved=await window._sfResolveFileToFile(d); if(!resolved){ showToast('파일을 읽지 못했습니다.'); return; }
                 if(window.showSaveFilePicker){ try{ const b = resolved.__cloudLink ? await (await fetch(resolved.url)).blob() : resolved; const handle=await window.showSaveFilePicker({ suggestedName: name }); const w=await handle.createWritable(); await w.write(b); await w.close(); showToast('✅ 저장했습니다: '+name); return; }catch(e){ if(e && e.name==='AbortError') return; } }
