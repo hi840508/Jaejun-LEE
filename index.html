@@ -8145,9 +8145,9 @@
                     const arr=gmap[k]; const dcmByDir={}; const disp=[];
                     arr.forEach(f=>{ if(RC_DCM_RE.test(String(f.fname||'').toLowerCase())){ const dir=String(f.rpath||'').split('/').slice(0,-1).join('/'); (dcmByDir[dir]=dcmByDir[dir]||[]).push(f); } else { disp.push([f,0]); } });
                     Object.keys(dcmByDir).forEach(dir=>{ const L=dcmByDir[dir].slice().sort((a,b)=>String(a.fname||'').localeCompare(String(b.fname||''),undefined,{numeric:true})); if(L.length>=2){ disp.push([L[Math.floor(L.length/2)], L.length]); } else { L.forEach(f=>disp.push([f,0])); } });
-                    return '<div class="_sf-sec"><div class="_sf-sechead-plain" style="font-weight:800;font-size:14px;color:#334155;padding:14px 2px 8px;">'+ESC(k)+' <span style="color:#94a3b8;font-weight:600;">('+disp.length+')</span></div><div class="_sf-secgrid" style="'+secStyle+'">'+disp.map(x=>card(x[0],x[1])).join('')+'</div></div>';
+                    return disp.map(x=>card(x[0],x[1])).join('');   // 📅 날짜 헤더 제거 — 카드만(날짜순 유지)
                 }).join('');
-                grid.innerHTML=head+secs;
+                grid.innerHTML=head+'<div class="_sf-secgrid" style="'+secStyle+'">'+secs+'</div>';
                 _wireHead();
                 const _byEl=el=>{ const row=el.closest('._pt-file'); return { rootId:row.getAttribute('data-rootid'), rpath:row.getAttribute('data-rpath'), fname:(row.getAttribute('data-rpath')||'').split('/').pop(), manual:row.getAttribute('data-manual')==='1', cloud:row.getAttribute('data-cloud')==='1', mime:row.getAttribute('data-mime')||'', size:Number(row.getAttribute('data-size'))||0, series:Number(row.getAttribute('data-series'))||0 }; };
                 // 📎 첨부 선택 모드(의뢰서 첨부 등): 환자 파일 체크박스 다중선택 + 더블클릭=즉시 첨부
@@ -8283,8 +8283,8 @@
                         +(done?'':'<div style="position:absolute;left:0;right:0;bottom:0;height:5px;background:#e5eaf0;"><div style="height:100%;width:'+pctN+'%;background:#4db8e8;transition:width .3s;"></div></div>')
                         +'</div>'; };
                 const secStyle='display:grid;grid-template-columns:repeat(auto-fill,minmax('+zoom+'px,1fr));gap:12px;';
-                const secs=groups.map(g=>'<div class="_sf-sec"><div class="_sf-sechead-plain" style="font-weight:800;font-size:14px;color:#334155;padding:14px 2px 8px;">'+ESC(g.label)+'</div><div class="_sf-secgrid" style="'+secStyle+'">'+g.items.map(card).join('')+'</div></div>').join('');
-                grid.innerHTML=head+secs;
+                const secs=groups.map(g=>g.items.map(card).join('')).join('');   // 📅 날짜 헤더 제거 — 카드만(날짜순 유지)
+                grid.innerHTML=head+'<div class="_sf-secgrid" style="'+secStyle+'">'+secs+'</div>';
                 wireHead();
                 // ☁️ 클라우드 카드 = 내 컴퓨터 카드와 동일 UX: 체크박스 다중선택 + 드래그 + 클릭(폼열림시 첨부=14일 링크)
                 const _clSel=new Map();
@@ -8457,7 +8457,7 @@
                 // 날짜별 그룹(최신순 기본)
                 const _tsLabel=(ts)=>{ const d=new Date(Number(ts)||0); if(!ts||isNaN(d.getTime())) return '날짜 미상'; const n=new Date(); const sd=(a,b)=>a.getFullYear()===b.getFullYear()&&a.getMonth()===b.getMonth()&&a.getDate()===b.getDate(); const y=new Date(n); y.setDate(n.getDate()-1); if(sd(d,n)) return '오늘'; if(sd(d,y)) return '어제'; return d.getFullYear()+'.'+String(d.getMonth()+1).padStart(2,'0')+'.'+String(d.getDate()).padStart(2,'0'); };
                 const _key=(ts)=>{ const d=new Date(Number(ts)||0); if(!ts||isNaN(d.getTime())) return '0000-00-00'; return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); };
-                const useDate=(flt.sort!=='name');
+                const useDate=false;   // 📅 [사용자 요청] 날짜 섹션 카테고리 제거 — 모든 카드를 날짜순으로 한 그리드에 가지런히(캡션에 날짜 표시됨)
                 // 🧑‍⚕️ [#7/#4] 렌더 전에 파일→환자 역인덱스를 받아(깜빡임 방지) 카드 푸터에 '출처 vs 환자정보'를 동기 표시
                 let _pm=null; try{ _pm=await _sfPatientFileMap(); }catch(_){}
                 const card=(it)=>{ const nm=it.fname; const isSeries=(it.series>1); const label=isSeries?('CT 시리즈 · '+it.series+'컷'):nm; const pth=(it.pathArr||[]).join('/'); const rpath=(pth?pth+'/':'')+nm; const sub=String(it.rootName||'').replace(/\s*\(주\s*폴더\)\s*$/,'')+(pth?(' / '+pth):'');
