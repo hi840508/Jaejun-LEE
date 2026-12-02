@@ -1595,6 +1595,10 @@
     html[data-ak-theme="dark"] .m-tab.active, html[data-ak-theme="dark"] .tif-tab.active{ background:#1b230d !important; color:#c4e000 !important; border-color:#c4e000 !important; }
     html[data-ak-theme="dark"] .fav-icon-btn:hover{ background:#231f10 !important; }
 
+    /* 🔢 유형 칩 개수 뱃지 (기준 캡처 'All 10·CT 1' 스타일) — 레이아웃 유지, 시각만 유사하게 */
+    ._sf-tcnt{ display:inline-flex; align-items:center; justify-content:center; min-width:18px; height:17px; padding:0 5px; margin-left:7px; border-radius:999px; background:#2a2e35; color:#cbd1d8; font-size:10.5px; font-weight:800; line-height:1; vertical-align:middle; }
+    html[data-ak-theme="dark"] ._sf-tchip[style*="#c4e000"] ._sf-tcnt{ background:rgba(0,0,0,.25) !important; color:#1a1d10 !important; }
+
     /* 🖼 파일카드 캡션 '이미지 위 오버레이'(모티브 캡처) — 별도 박스 없이 하단 스크림 + 밝은 글씨 */
     ._sr-file ._sr-cap, ._pt-file ._sr-cap{ position:absolute; left:0; right:0; bottom:0; z-index:4; padding:18px 10px 8px; background:linear-gradient(to top, rgba(0,0,0,.88) 0%, rgba(0,0,0,.55) 48%, rgba(0,0,0,0) 100%); pointer-events:none; }
     ._sr-file ._sr-cap ._sr-fn, ._pt-file ._sr-cap ._sr-fn{ color:#f3f5f7 !important; text-shadow:0 1px 3px rgba(0,0,0,.75) !important; }
@@ -7634,6 +7638,11 @@
                     // 🔎 검색 중엔 비는 날짜/섹션 헤더 숨김(탐색기식: 해당 결과만 보이게)
                     ov.querySelectorAll('._sf-sec').forEach(sec=>{ const any=[].slice.call(sec.querySelectorAll('.rc-gf, .rc-serf, .rc-gfd, ._sr-file, ._pt-file')).some(e=>e.style.display!=='none'); const hasFilter=!!(flt.q||(flt.type&&flt.type!=='all')||(flt.period&&flt.period!=='all')||flt.from||flt.to); sec.style.display=(hasFilter && !any)?'none':''; });
                     const ve=ov.querySelector('#_sf-vis'); if(ve) ve.textContent='· 파일 '+vis+'/'+fileList.length;
+                    // 🔢 [디자인시스템] 기준 캡처처럼 유형 칩에 '개수 뱃지' + 0개 유형 칩 숨김(있는 것만 노출)
+                    try{ const _tc={all:0,image:0,video:0,doc:0,'3d':0,dicom:0,other:0};
+                        ov.querySelectorAll('._sr-file, ._pt-file, .rc-gf, .rc-serf').forEach(el=>{ let t=el.getAttribute('data-type')||'other'; if(_tc[t]==null) t='other'; _tc[t]++; _tc.all++; });
+                        ov.querySelectorAll('._sf-tchip').forEach(ch=>{ const t=ch.getAttribute('data-type'); const n=_tc[t]||0; let bd=ch.querySelector('._sf-tcnt'); if(!bd){ bd=document.createElement('span'); bd.className='_sf-tcnt'; ch.appendChild(bd); } bd.textContent=n; ch.style.display=(t==='all'||n>0)?'':'none'; });
+                    }catch(_){}
                 };
                 window.__sfApplyFilter=applyFilter;
                 const qi=ov.querySelector('#_sf-q'); if(qi){ qi.addEventListener('input',()=>{ flt.q=(qi.value||'').toLowerCase().trim(); applyFilter(); });
