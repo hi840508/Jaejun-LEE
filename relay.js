@@ -4005,13 +4005,13 @@ function _guestLandingHtml(token) {
      var sub=d.brand?('보낸 사람 · '+esc(d.owner||'')):(d.ownerReal?esc(d.ownerReal)+'님이 보냄':'회원이 보냄');
      app.innerHTML=
        '<div class="sender">'+avHtml+'<div><div class="nm">'+esc(title)+'</div><div class="br">'+sub+'</div></div></div>'
-       +'<div class="fileicon">'+(isImg?'🖼️':'📄')+'</div>'
+       +'<div class="fileicon">'+(isImg?'<svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="#8a93a0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2.5"/><circle cx="8.5" cy="8.5" r="1.6"/><path d="M21 15l-5-5L5 21"/></svg>':'<svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="#8a93a0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>')+'</div>'
        +'<div class="fn">'+esc(d.fileName)+'</div>'
        +'<div class="meta">'+fmt(d.size)+(isImg?' · 눌러서 크게 보기':'')+'</div>'
-       +'<div class="prev" id="prev"'+(isImg?' style="display:block"':'')+'>'+(isImg?'<img src="'+esc(d.url)+'" alt=""><span class="zoom">🔍 크게 보기</span>':'')+'</div>'
-       +'<a class="btn p" href="'+claimUrl+'">📥 Alpha K에서 받기 (공유폴더 자동저장)</a>'
-       +'<a class="btn o" href="'+dl+'">⬇️ 로그인 없이 바로 다운로드</a>'
-       +'<div class="join"><h3>🌍 Alpha K로 받으면?</h3><p>가입/로그인하면 이 파일이 보낸 분과의 <b>채팅방으로 전달</b>되어 지정한 <b>공유폴더에 자동 저장</b>됩니다. 이후 채팅·대용량 전송·백업까지 그대로 쓸 수 있어요. "바로 다운로드"는 가입 없이 파일만 내려받습니다.</p></div>';
+       +'<div class="prev" id="prev"'+(isImg?' style="display:block"':'')+'>'+(isImg?'<img src="'+esc(d.url)+'" alt=""><span class="zoom">크게 보기</span>':'')+'</div>'
+       +'<a class="btn p" href="'+claimUrl+'">Alpha K에서 받기 (공유폴더 자동저장)</a>'
+       +'<a class="btn o" href="'+dl+'">로그인 없이 바로 다운로드</a>'
+       +'<div class="join"><h3>Alpha K로 받으면?</h3><p>가입/로그인하면 이 파일이 보낸 분과의 <b>채팅방으로 전달</b>되어 지정한 <b>공유폴더에 자동 저장</b>됩니다. 이후 채팅·대용량 전송·백업까지 그대로 쓸 수 있어요. "바로 다운로드"는 가입 없이 파일만 내려받습니다.</p></div>';
      if(isImg){ var pv=document.getElementById('prev'); if(pv) pv.onclick=function(){ var lb=document.getElementById('lb'); lb.querySelector('img').src=d.url; lb.classList.add('show'); }; }
      if(d.expiresAt){ document.getElementById('exp').textContent='이 링크는 '+new Date(d.expiresAt).toLocaleDateString('ko-KR')+'까지 유효합니다.'; }
    }catch(e){ app.innerHTML='<div class="err">불러오지 못했습니다. 잠시 후 다시 시도해 주세요.</div>'; }
