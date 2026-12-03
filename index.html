@@ -6598,6 +6598,25 @@
             sb.classList.toggle('mode-account', !on);
         };
         window._sbPatientFilter = function(q){ q=String(q||'').toLowerCase().trim(); document.querySelectorAll('#sb-pt-list ._sbpt').forEach(el=>{ const t=(el.textContent||'').toLowerCase(); el.style.display=(!q||t.indexOf(q)>=0)?'':'none'; }); };
+        // 🧑‍⚕️ 좌측 사이드바 '자가복구' 워치독 — 로그인됐는데 환자 목록이 비어있으면(__sbLoaded 가드로 _sbLoadPatients 호출이 스킵돼 아예 안 불러진 경우 등) 강제 재로드. '덜 떴다'(공란·안내없음) 방지.
+        (function(){
+            let n=0;
+            const t=setInterval(function(){
+                try{
+                    n++; if(n>14){ clearInterval(t); return; }   // 최대 ~21초 감시
+                    if(typeof currentUser==='undefined' || !currentUser || !currentUser.name) return;   // 로그인 전엔 대기
+                    const list=document.getElementById('sb-pt-list'); if(!list) return;
+                    const has=list.querySelector('._sbpt');
+                    const loading=!!list.querySelector('svg animateTransform') || /불러오는 중/.test(list.textContent||'');
+                    const emptyMsg=/등록된 환자가 없습니다/.test(list.textContent||'');
+                    if(has){ clearInterval(t); return; }                 // 정상 표시 → 감시 종료
+                    if(!loading && !emptyMsg){                            // 비었고 로딩/빈안내도 아님 = 호출 누락 → 강제 재로드
+                        try{ window._sbPatientPanel && window._sbPatientPanel(true); }catch(_){}
+                        try{ window.__sbPtTries=0; if(window._sbLoadPatients) window._sbLoadPatients(); }catch(_){}
+                    }
+                }catch(_){}
+            }, 1500);
+        })();
         // 🧑 좌측 이름 클릭 → 해당 인물 필터
         window._sbOpenPatient = function(key){
             window.__accountMode=false;
