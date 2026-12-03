@@ -7104,6 +7104,8 @@
                 try{
                     const W=window.innerWidth||document.documentElement.clientWidth||0;
                     const Hh=window.innerHeight||document.documentElement.clientHeight||0;
+                    // 🪟 [별도 창] 떠있는 창이면 위치/크기는 드래그로 관리 — 자동 재배치 안 함.
+                    if(ov.__lvFloat){ try{ _lvApSplit('none'); }catch(_){} return; }
                     // 🔳 [최대화] 상단바 아래 전체 영역으로 — 독보다 우선(최대화 버튼 토글).
                     if(ov.__lvMaxed){
                         const tb=document.querySelector('.yt-topbar'); const top=Math.max(0, tb?Math.round(tb.getBoundingClientRect().bottom):0);
@@ -7192,13 +7194,58 @@
                     mx.title = ov.__lvMaxed?'이전 크기로':'최대화'; }
                 try{ _rcFit(); }catch(_){}
             }
+            // 🪟 [별도 창] 최대화 = 떠있는 '이동 가능한 창'(도크/전체화면 대신). 다시 누르면 도킹 복귀.
+            function _lvToggleFloat(){
+                ov.__lvFloat=!ov.__lvFloat;
+                const mx=ov.querySelector('#_lv-wmax');
+                if(ov.__lvFloat){
+                    ov.__lvMaxed=false;
+                    try{ if(window.__rcViewerDock){ window.__rcViewerDock=false; document.body.classList.remove('rc-vdock'); window._rcDockStop&&window._rcDockStop(); const t=document.getElementById('rc-dock-splitter'); if(t) t.style.display='none'; } }catch(_){}
+                    const w=Math.min(980,Math.round(window.innerWidth*0.64)), h=Math.min(720,Math.round(window.innerHeight*0.74));
+                    const p=ov.__lvFloatPos||{x:Math.max(12,window.innerWidth-w-28), y:72};
+                    ov.classList.add('_lv-floated');
+                    ov.style.position='fixed'; ov.style.right='auto'; ov.style.bottom='auto';
+                    ov.style.left=p.x+'px'; ov.style.top=p.y+'px'; ov.style.width=w+'px'; ov.style.height=h+'px';
+                    ov.style.borderRadius='14px'; ov.style.overflow='hidden'; ov.style.boxShadow='0 28px 80px rgba(0,0,0,.6)'; ov.style.border='1px solid #23262d'; ov.style.zIndex='3960';
+                    ov.__lvBox=null; ov.__lvFloatPos=p;
+                    if(mx){ mx.title='도킹'; }
+                    try{ _lvEnableDrag(); }catch(_){}
+                } else {
+                    ov.classList.remove('_lv-floated');
+                    ov.style.borderRadius=''; ov.style.boxShadow=''; ov.style.border=''; ov.__lvBox=null;
+                    try{ if(!window.__rcViewerDock){ window.__rcViewerDock=true; document.body.classList.add('rc-vdock'); window._rcEnsureDockSplitter&&window._rcEnsureDockSplitter(); window._rcDockStart&&window._rcDockStart(); } }catch(_){}
+                    if(mx){ mx.title='별도 창'; }
+                    try{ _rcFit(); }catch(_){}
+                }
+            }
+            // 🖱 떠있는 창 드래그 이동(타이틀바를 잡고 이동)
+            function _lvEnableDrag(){
+                if(ov.__lvDragWired) return; ov.__lvDragWired=true;
+                const bar=ov.querySelector('#_lv-titlebar'); if(!bar) return;
+                let drag=null;
+                const onMove=(e)=>{ if(!drag||!ov.__lvFloat) return; let x=e.clientX-drag.dx, y=e.clientY-drag.dy; x=Math.max(6,Math.min(x,window.innerWidth-120)); y=Math.max(6,Math.min(y,window.innerHeight-40)); ov.style.left=x+'px'; ov.style.top=y+'px'; ov.__lvFloatPos={x:x,y:y}; };
+                const onUp=()=>{ drag=null; document.removeEventListener('pointermove',onMove); document.removeEventListener('pointerup',onUp); };
+                bar.addEventListener('pointerdown',(e)=>{ if(!ov.__lvFloat) return; if(e.target.closest('button')) return; try{ bar.style.cursor='grabbing'; }catch(_){} const r=ov.getBoundingClientRect(); drag={dx:e.clientX-r.left, dy:e.clientY-r.top}; document.addEventListener('pointermove',onMove); document.addEventListener('pointerup',onUp); });
+                bar.addEventListener('pointerup',()=>{ try{ bar.style.cursor=ov.__lvFloat?'move':''; }catch(_){} });
+            }
+            // ⬇ 최소화 = 떠있는 '아이콘'(메신저 버튼처럼). 클릭하면 도킹되어 다시 뜸.
+            function _lvMinToIcon(){
+                try{ ov.style.display='none'; ov.__lvHidden=true; }catch(_){}
+                let fab=document.getElementById('rc-viewer-fab');
+                if(!fab){ fab=document.createElement('button'); fab.id='rc-viewer-fab'; fab.title='뷰어 열기(도킹)';
+                    fab.style.cssText='position:fixed;right:22px;bottom:92px;z-index:3959;width:56px;height:56px;border-radius:50%;border:1px solid #2a2f36;background:radial-gradient(circle at 48% 36%,#1b2129,#0c1015);color:#c4e000;box-shadow:0 10px 28px rgba(0,0,0,.5);cursor:pointer;display:flex;align-items:center;justify-content:center;';
+                    fab.innerHTML='<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"></rect><path d="M8 21h8M12 17v4"></path></svg>';
+                    document.body.appendChild(fab);
+                    fab.onclick=()=>{ try{ fab.remove(); }catch(_){} try{ ov.__lvFloat=false; ov.classList.remove('_lv-floated'); ov.style.borderRadius=''; ov.style.boxShadow=''; ov.style.border=''; ov.__lvBox=null; if(!window.__rcViewerDock){ window.__rcViewerDock=true; document.body.classList.add('rc-vdock'); window._rcEnsureDockSplitter&&window._rcEnsureDockSplitter(); window._rcDockStart&&window._rcDockStart(); } }catch(_){} try{ _lvShow(); }catch(_){} try{ _rcFit(); }catch(_){} };
+                } else { fab.style.display='flex'; }
+            }
             function _lvWireTitle(){
                 const mn=ov.querySelector('#_lv-wmin'), mx=ov.querySelector('#_lv-wmax'), cl=ov.querySelector('#_lv-wclose');
-                if(mn) mn.onclick=()=>{ try{ cleanup(); }catch(_){} };
+                if(mn) mn.onclick=()=>{ try{ _lvMinToIcon(); }catch(_){} };
                 if(cl) cl.onclick=()=>{ try{ cleanup(); }catch(_){} };
-                if(mx) mx.onclick=()=>{ try{ _lvToggleMax(); }catch(_){} };
+                if(mx){ mx.onclick=()=>{ try{ _lvToggleFloat(); }catch(_){} }; mx.title='별도 창'; }
             }
-            window._lvToggleMax=_lvToggleMax; window._lvMinimize=cleanup;
+            window._lvToggleMax=_lvToggleFloat; window._lvMinimize=_lvMinToIcon;
             _lvWireTitle();   // ✅ 타이틀바 컨트롤 배선(부모 DOM이라 iframe 로드와 무관하게 항상 동작)
             // 💬 채팅은 우측 하단 말풍선 버튼으로 연다(뷰어 z-index 3900 < 채팅 4001 이라 위로 열림).
 
