@@ -9268,17 +9268,20 @@
             window._sfZipDescs = async function(sel){ try{
                 sel=(sel||[]).filter(Boolean); if(!sel.length){ showToast('압축할 파일을 선택하세요.'); return; }
                 showToast('🗜 압축 모듈 불러오는 중…'); const JS=await window.__ensureJSZip(); if(!JS){ showToast('압축 모듈 로드 실패(네트워크 확인)'); return; }
-                const zip=new JS(); showToast('🗜 파일 읽는 중… ('+sel.length+'개)'); const used={}; let n=0;
-                for(const d of sel){ const f=await window.__sfRawFileForZip(d); if(!f) continue; let nm=(f.name)||String(d.rpath||'file').split('/').pop()||'file';
+                const zip=new JS(); showToast('🗜 파일 읽는 중… ('+sel.length+'개)'); const used={}; let n=0, bad=0;
+                for(const d of sel){ const f=await window.__sfRawFileForZip(d); if(!f) continue;
+                    try{ if(window._sfBadBytes && await window._sfBadBytes(f, (f.name)||String(d.rpath||''))){ bad++; continue; } }catch(_){}   // 🛡 손상/HTML 응답은 압축에서 제외(깨진 zip 방지)
+                    let nm=(f.name)||String(d.rpath||'file').split('/').pop()||'file';
                     if(used[nm]){ used[nm]++; const dot=nm.lastIndexOf('.'); const base=dot>0?nm.slice(0,dot):nm; const ext=dot>0?nm.slice(dot):''; nm=base+'('+used[nm]+')'+ext; } else used[nm]=1;
                     try{ zip.file(nm, f); n++; }catch(_){}
                 }
-                if(!n){ showToast('압축할 파일을 읽지 못했습니다.'); return; }
+                if(!n){ showToast('압축할 파일을 읽지 못했습니다.'+(bad?(' (손상 '+bad+'개 제외)'):'')); return; }
+                const _badtail=bad?(' · 손상 '+bad+'개 제외'):'';
                 showToast('🗜 압축 생성 중… ('+n+'개)');
                 const blob=await zip.generateAsync({type:'blob', compression:'DEFLATE', compressionOptions:{level:6}});
                 const ts=new Date(); const pad=x=>String(x).padStart(2,'0'); const name='압축_'+ts.getFullYear()+pad(ts.getMonth()+1)+pad(ts.getDate())+'_'+pad(ts.getHours())+pad(ts.getMinutes())+'.zip';
-                if(window.showSaveFilePicker){ try{ const h=await window.showSaveFilePicker({ suggestedName:name, types:[{description:'ZIP 압축파일', accept:{'application/zip':['.zip']}}] }); const w=await h.createWritable(); await w.write(blob); await w.close(); showToast('✅ 압축 저장: '+name+' ('+n+'개)'); return; }catch(e){ if(e&&e.name==='AbortError') return; } }
-                const u=URL.createObjectURL(blob); const a=document.createElement('a'); a.href=u; a.download=name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>{try{URL.revokeObjectURL(u);}catch(_){}} ,60000); showToast('🗜 압축 완료: '+name+' ('+n+'개)');
+                if(window.showSaveFilePicker){ try{ const h=await window.showSaveFilePicker({ suggestedName:name, types:[{description:'ZIP 압축파일', accept:{'application/zip':['.zip']}}] }); const w=await h.createWritable(); await w.write(blob); await w.close(); showToast('✅ 압축 저장: '+name+' ('+n+'개)'+_badtail); return; }catch(e){ if(e&&e.name==='AbortError') return; } }
+                const u=URL.createObjectURL(blob); const a=document.createElement('a'); a.href=u; a.download=name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>{try{URL.revokeObjectURL(u);}catch(_){}} ,60000); showToast('🗜 압축 완료: '+name+' ('+n+'개)'+_badtail);
             }catch(e){ showToast('압축 실패: '+((e&&e.message)||e)); } };
             // 파일 카드(검색결과/환자)를 드래그 가능하게 + 드래그 참조 설정 (내컴퓨터 폴더카드와 동일 동작)
             window._sfWireFileCardAttach = function(el){ try{
@@ -20682,6 +20685,7 @@ pdfjsScript,
                     (async()=>{
                         try{
                             const resp = await fetch(url); const blob = await resp.blob();
+                            if(window._sfBadBytes && await window._sfBadBytes(blob, filename)){ showToast('⚠️ 원본이 손상된 응답입니다(HTML/빈값). 저장을 취소했습니다.'); return; }   // 🛡 공유링크(HTML)를 바이너리로 저장해 손상되는 것 방지
                             const handle = await window.showSaveFilePicker({ suggestedName: filename||'file' });
                             const w = await handle.createWritable(); await w.write(blob); await w.close();
                             showToast('✅ 저장했습니다: '+(filename||'파일'));
