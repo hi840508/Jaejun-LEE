@@ -7430,8 +7430,23 @@
                             else if(RC_DCM_RE.test(low)) payload={ type:'RAYCLOUD_LOAD_DICOM', urls:[url], name:nm };   // 단일 DICOM도 뷰어가 디코드(2D 이미지 디코드 아님)
                             else if(RC_IMG_RE.test(low)) payload={ type:'RAYCLOUD_LOAD_2D', url:url, name:nm };
                             else {
-                                // 📄 PDF·문서(클라우드 전용): 원격 프리사인 URL을 뷰어 iframe에 '직접' 넣으면 교차오리진·Content-Disposition(첨부)·octet-stream(업로드 mime 누락)으로 "로드 못함" 오류가 난다. → 로컬 파일처럼 fetch로 받아 ★정확한 mime의 동일 오리진 blob★으로 변환해 연다(앱 PDFium/브라우저 공통 안정). 실패 시 원본 URL 폴백.
-                                try{ const resp=await fetch(url); if(resp&&resp.ok){ let blob=await resp.blob(); const _ext=(low.split('.').pop()||''); const _mt={pdf:'application/pdf',html:'text/html',htm:'text/html',txt:'text/plain',md:'text/plain',csv:'text/csv'}[_ext]; if(_mt && blob.type!==_mt){ try{ blob=blob.slice(0, blob.size, _mt); }catch(_){} } outUrl=URL.createObjectURL(blob); } }catch(_){}
+                                // 📄 PDF·문서: iframe에 원격 프리사인 URL을 '직접' 넣으면 교차오리진·Content-Disposition·octet-stream으로 "로드 못함"/빈 화면이 난다.
+                                //   순서로 안전하게 연다: ① 로컬 사본(윈도우로 열리는 그 파일) 우선 → ② 클라우드 presign fetch→동일오리진 blob → ③ 둘 다 실패 시 '빈 화면' 대신 명확한 에러.
+                                //   (클라우드 원본이 삭제/만료/CORS로 안 받아져도, 같은 파일이 로컬에 있으면 그대로 열린다.)
+                                const _ext=(low.split('.').pop()||''); const _mt={pdf:'application/pdf',html:'text/html',htm:'text/html',txt:'text/plain',md:'text/plain',csv:'text/csv'}[_ext];
+                                const _toBlobUrl=(blob)=>{ if(_mt && blob && blob.type!==_mt){ try{ blob=blob.slice(0, blob.size, _mt); }catch(_){} } return URL.createObjectURL(blob); };
+                                let _done=false;
+                                // ① 로컬 사본 — rpath 폴더 구조를 이용해 각 루트에서 직접 읽기(부분 경로/루트레벨까지 best-effort)
+                                try{
+                                    const _parts=String(ref.rpath).split('/').filter(Boolean); const _nm=_parts.pop();
+                                    const _roots=(R&&R.listRoots? await R.listRoots():[])||[];
+                                    for(const _rt of _roots){ for(const _pa of [_parts, _parts.slice(1), []]){ try{ const _f=await R.getFileAtRoot(_rt.id, _pa, _nm); if(_f){ outUrl=_toBlobUrl(_f); _done=true; break; } }catch(_){} } if(_done) break; }
+                                }catch(_){}
+                                // ② 클라우드 presign fetch
+                                let _httpInfo='';
+                                if(!_done){ try{ const resp=await fetch(url); if(resp&&resp.ok){ outUrl=_toBlobUrl(await resp.blob()); _done=true; } else { _httpInfo=resp?('HTTP '+resp.status):''; } }catch(e){ _httpInfo='네트워크/CORS'; } }
+                                // ③ 둘 다 실패 → 빈 화면 금지, 원인 포함 에러(뷰어가 토스트로 표시)
+                                if(!_done){ reply(null, '클라우드 원본을 열 수 없습니다'+(_httpInfo?(' ('+_httpInfo+')'):'')+'. 같은 파일의 로컬(저장함) 항목으로 열어 주세요.'); return; }
                                 payload={ type:'RAYCLOUD_LOAD_IMAGE', url:outUrl, name:nm };
                             }
                             try{ (window.__rcViewerUrls=window.__rcViewerUrls||[]).push(outUrl); }catch(_){}
