@@ -9058,6 +9058,35 @@
                 try{ const dj=await fetch(API_URL+'/api/mirror/download-url',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rpath:d.rpath})}).then(r=>r.json()); if(dj&&dj.url){ const resp=await fetch(dj.url); if(resp.ok){ const blob=await resp.blob(); return new File([blob], fn, {type: blob.type||'application/octet-stream'}); } } }catch(_){}
                 return null;
             };
+            // 🛡 저장 가드 — 바이너리 파일인데 받은 바이트가 'HTML/XML 에러페이지'거나 매직헤더가 틀리면 손상으로 판정(원본 덮어쓰기/손상저장 방지).
+            window._sfBadBytes = async function(blob, name){
+                try{
+                    if(!blob) return true; if(typeof blob.size==='number' && blob.size===0) return true;
+                    const ext=(String(name||'').toLowerCase().split('.').pop()||'');
+                    const BIN=new Set(['pdf','docx','xlsx','pptx','zip','hwp','hwpx','png','jpg','jpeg','gif','webp','bmp','tif','tiff','stl','ply','obj','glb','gltf','dcm','mp4','mov','zip','3mf']);
+                    const head=new Uint8Array(await blob.slice(0,64).arrayBuffer());
+                    // HTML/XML 에러페이지(공유링크·S3/R2 AccessDenied 등) — 어떤 바이너리든 이게 오면 손상
+                    let t=''; for(let i=0;i<Math.min(head.length,32);i++){ t+=String.fromCharCode(head[i]); } t=t.replace(/^﻿/,'').trim().toLowerCase();
+                    if(/^(<!doctype|<html|<\?xml|<error|<head|<body|\{"error)/.test(t)) return true;
+                    if(!BIN.has(ext)) return false;   // 텍스트류(txt/csv/md 등)는 매직검사 생략
+                    if(ext==='pdf')  return t.indexOf('%pdf')!==0;                                   // %PDF
+                    if(['docx','xlsx','pptx','zip','hwpx','3mf'].includes(ext)) return !(head[0]===0x50&&head[1]===0x4B);  // PK..
+                    if(ext==='png')  return !(head[0]===0x89&&head[1]===0x50&&head[2]===0x4E&&head[3]===0x47);
+                    if(['jpg','jpeg'].includes(ext)) return !(head[0]===0xFF&&head[1]===0xD8&&head[2]===0xFF);
+                    if(ext==='gif')  return !(head[0]===0x47&&head[1]===0x49&&head[2]===0x46);
+                    return false;
+                }catch(_){ return false; }   // 검사 자체 실패 시 저장은 막지 않음(과차단 방지)
+            };
+            // 📁 로컬 원본 바이트 — rootId 있으면 그 루트 우선, 없으면 활성루트/전체루트를 rpath 폴더구조로 탐색(best-effort).
+            window._sfLocalBytesByDesc = async function(d){
+                try{ const R2=window.RCFolder; if(!R2) return null; const parts=String(d.rpath||'').split('/').filter(Boolean); const fn=parts.pop(); if(!fn) return null;
+                    const tryRoot=async(rid)=>{ for(const pa of [parts, parts.slice(1), []]){ try{ const f=R2.getFileAtRoot?await R2.getFileAtRoot(rid,pa,fn):null; if(f) return f; }catch(_){} } return null; };
+                    if(d.rootId){ const f=await tryRoot(d.rootId); if(f) return f; }
+                    if(R2.getFileAt){ for(const pa of [parts, parts.slice(1), []]){ try{ const f=await R2.getFileAt(pa,fn); if(f) return f; }catch(_){} } }
+                    const roots=(R2.listRoots?await R2.listRoots():[])||[]; for(const rt of roots){ const f=await tryRoot(rt.id); if(f) return f; }
+                }catch(_){}
+                return null;
+            };
             // ☁️🖼 썸네일 전용 클라우드 블롭 → File (공유링크 부작용 없이 미러에서 원본만 받음). 연결 해제된 루트의 동기화 파일 미리보기용. rpath 두 형식 시도.
             window._sfCloudThumbFile = async function(rootId, rpath, fn){
                 const rp=String(rpath||''); const cands=[]; if(rootId && rp.indexOf(String(rootId)+'/')!==0) cands.push(String(rootId)+'/'+rp); cands.push(rp);
@@ -9134,13 +9163,24 @@
                 try{ if(ok && window.syncAllFolders) window.syncAllFolders('drop'); }catch(_){} };
             // 💾 다른 이름으로 저장하기 — 탐색기 저장 위치/이름 선택(showSaveFilePicker). 미지원 시 기본 다운로드 폴백. 클라우드·로컬 공통.
             window._sfDownloadDesc = async function(d){ try{ const name=String(d.rpath||'file').split('/').pop();
-                // 💾 저장은 '원본 바이트'가 필요하다. 클라우드 파일을 _sfResolveFileToFile로 받으면 '공유링크(열람 HTML)'가 와서
-                //   그걸 .pdf로 저장하면 HTML이 저장돼 손상된다(Adobe "디코드 잘못됨"). → 클라우드는 presign 직접 다운로드(미러 원본 바이트)로 받는다.
-                let resolved = d.cloud ? await window._sfCloudThumbFile(d.rootId, d.rpath, name) : await window._sfResolveFileToFile(d);
-                if(!resolved) resolved = await window._sfResolveFileToFile(d);   // 폴백(로컬 사본 등)
-                if(!resolved){ showToast('파일을 읽지 못했습니다.'); return; }
-                // 공유링크만 잡힌 경우는 저장 금지(HTML 손상 방지) — 링크 열기로 대체
-                if(resolved.__cloudLink){ showToast('원본을 받지 못했습니다. 링크로 엽니다.'); try{ window.open(resolved.url,'_blank','noopener'); }catch(_){} return; }
+                // 💾 저장은 '원본 바이트'가 필요하다. (과거버그) 클라우드를 _sfResolveFileToFile로 받으면 '공유링크(열람 HTML)'가 와서
+                //   그걸 .pdf로 저장하면 HTML이 저장돼 손상됐다(Adobe "디코드 잘못됨"). 게다가 그걸 원본에 덮어쓰면 원본까지 깨진다.
+                //   → ① 로컬 원본 ② 클라우드 presign 원본 바이트를 모두 후보로 모아, 손상가드(_sfBadBytes)를 통과한 '멀쩡한 첫 소스'만 저장한다.
+                const cands=[];
+                try{ const lf=await window._sfLocalBytesByDesc(d); if(lf) cands.push(lf); }catch(_){}
+                try{ const cf=await window._sfCloudThumbFile(d.rootId, d.rpath, name); if(cf) cands.push(cf); }catch(_){}
+                let resolved=null, sawBad=false;
+                for(const c of cands){ if(await window._sfBadBytes(c, name)){ sawBad=true; continue; } resolved=c; break; }
+                if(!resolved && !cands.length){   // 후보가 아예 없을 때만 일반 resolve 폴백(로컬 분기 등)
+                    try{ const r=await window._sfResolveFileToFile(d);
+                        if(r && r.__cloudLink){ showToast('원본을 받지 못했습니다. 링크로 엽니다.'); try{ window.open(r.url,'_blank','noopener'); }catch(_){} return; }
+                        if(r && !(await window._sfBadBytes(r, name))) resolved=r; else if(r) sawBad=true;
+                    }catch(_){}
+                }
+                if(!resolved){
+                    if(sawBad){ showToast('⚠️ 원본이 손상된 응답입니다(HTML/빈값). 원본 보호를 위해 저장을 취소했습니다.'); return; }
+                    showToast('파일을 읽지 못했습니다.'); return;
+                }
                 if(window.showSaveFilePicker){ try{ const handle=await window.showSaveFilePicker({ suggestedName: name }); const w=await handle.createWritable(); await w.write(resolved); await w.close(); showToast('✅ 저장했습니다: '+name); return; }catch(e){ if(e && e.name==='AbortError') return; } }
                 const u=URL.createObjectURL(resolved); const a=document.createElement('a'); a.href=u; a.download=name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>{try{URL.revokeObjectURL(u);}catch(_){}},60000); showToast('💾 저장됨: '+name); }catch(_){ showToast('저장 실패'); } };
             window._sfRenameDesc = async function(d, onDone){ const parts=String(d.rpath||'').split('/'); const old=parts.pop(); if(d.cloud){ showToast('클라우드 파일은 이름변경을 지원하지 않습니다.'); return; } const nn=await window._sfPrompt('새 이름', old); if(!nn||nn===old) return; const R=window.RCFolder; let ok=false; try{ if(R.renameAtRoot) ok=await R.renameAtRoot(d.rootId, parts, old, nn); else { if(R.setActiveRoot) await R.setActiveRoot(d.rootId); ok=await R.renameAt(parts, old, nn); } }catch(_){} if(ok){ showToast('이름을 변경했습니다.'); try{ onDone&&onDone(); }catch(_){} } else showToast('이름변경 실패'+(window.__rcLastErr?(': '+window.__rcLastErr):'')); };
