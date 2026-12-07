@@ -7119,6 +7119,7 @@
                 +'<span style="font-size:12.5px;font-weight:800;letter-spacing:.02em;flex:none;">Viewer</span>'
                 +'<span id="_lv-title-name" style="font-size:11px;color:#9fb6d4;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0;"></span>'
                 +'<div style="display:flex;align-items:center;height:100%;flex:none;">'
+                  +'<button id="_lv-wpop" title="새 창으로 열기(다른 모니터 이동)" class="_lv-wbtn"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6"></path><path d="M20 4l-9 9"></path><path d="M19 13v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h6"></path></svg></button>'
                   +'<button id="_lv-wmin" title="최소화" class="_lv-wbtn"><svg width="13" height="13" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"></line></svg></button>'
                   +'<button id="_lv-wmax" title="최대화" class="_lv-wbtn"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="1.5"></rect></svg></button>'
                   +'<button id="_lv-wclose" title="닫기" class="_lv-wbtn _lv-wclose"><svg width="13" height="13" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"></line><line x1="18" y1="6" x2="6" y2="18"></line></svg></button>'
@@ -7209,6 +7210,8 @@
             // 🧩 [메신저식] '닫기'=숨김(파괴하지 않음) — 불러둔 영상·상태를 그대로 유지하고, 다시 열면 즉시 복구.
             //    (WebGL 컨텍스트가 단 1개로 유지되므로 과거의 '컨텍스트 누적' 문제도 없음. 완전 해제는 _lvDestroy.)
             const cleanup = ()=>{
+                try{ if(ov.__lvWinPoll){ clearInterval(ov.__lvWinPoll); ov.__lvWinPoll=null; } }catch(_){}   // 🪟 별도 창 감시 중단 + 창 닫기
+                try{ if(ov.__lvWin && !ov.__lvWin.closed) ov.__lvWin.close(); }catch(_){} try{ ov.__lvWin=null; }catch(_){}
                 try{ ov.style.display='none'; ov.style.pointerEvents='none'; ov.__lvHidden=true; }catch(_){}
                 // 🖥 닫으면 독 해제 → 파일검색 그리드를 전체 높이로 복원(일반 파일검색 복귀). 뷰어 상태는 유지(재진입 시 복구).
                 try{ if(window.__rcViewerDock){ window.__rcViewerDock=false; document.body.classList.remove('rc-vdock'); window._rcDockStop&&window._rcDockStop(); const t=document.getElementById('rc-dock-splitter'); if(t) t.style.display='none'; } }catch(_){}
@@ -7287,8 +7290,28 @@
                     fab.onclick=()=>{ try{ fab.remove(); }catch(_){} try{ ov.__lvFloat=false; ov.classList.remove('_lv-floated'); ov.style.borderRadius=''; ov.style.boxShadow=''; ov.style.border=''; ov.__lvBox=null; if(!window.__rcViewerDock){ window.__rcViewerDock=true; document.body.classList.add('rc-vdock'); window._rcEnsureDockSplitter&&window._rcEnsureDockSplitter(); window._rcDockStart&&window._rcDockStart(); } }catch(_){} try{ _lvShow(); }catch(_){} try{ _rcFit(); }catch(_){} };
                 } else { fab.style.display='flex'; }
             }
+            // 🪟 [진짜 별도 OS 창] 뷰어를 window.open 으로 띄움(멀티모니터 자유 이동). 통신은 _lvTarget/opener로 라우팅.
+            function _lvPopReplay(){ try{ const h=ov.__lvHist||{}; const t=_lvTarget(); if(!t) return; if(h.roots) t.postMessage(h.roots,'*'); if(h.manifest) t.postMessage(h.manifest,'*'); if(h.drawer) t.postMessage({type:'RAYCLOUD_OPEN_DRAWER'},'*'); if(h.load) t.postMessage(h.load,'*'); }catch(_){} }
+            function _lvOpenWindow(){
+                try{
+                    if(ov.__lvWin && !ov.__lvWin.closed){ try{ ov.__lvWin.focus(); }catch(_){} return; }
+                    const sw=(window.screen&&screen.availWidth)||window.innerWidth||1200, sh=(window.screen&&screen.availHeight)||window.innerHeight||800;
+                    const w=Math.min(1280,Math.round(sw*0.62)), h=Math.min(920,Math.round(sh*0.86));
+                    const feat='popup=yes,width='+w+',height='+h+',left='+((window.screen&&screen.availLeft)||0)+',top='+((window.screen&&screen.availTop)||0)+',resizable=yes,scrollbars=yes';
+                    const win=window.open('/cbct_suite.html?v='+Date.now()+'&popout=1','rcViewerWin',feat);
+                    if(!win){ showToast('팝업이 차단되었습니다. 브라우저에서 이 사이트의 팝업을 허용한 뒤 다시 시도하세요.'); return; }
+                    ov.__lvWin=win; viewerReady=false;   // 새 창의 CBCT_READY 대기(그때 큐 전송 + 상태 재동기)
+                    ov.__lvReadyReplay=_lvPopReplay;
+                    try{ ov.style.display='none'; ov.__lvHidden=true; }catch(_){}   // 메인 오버레이는 숨김(WebGL 2중 렌더 방지)
+                    if(ov.__lvWinPoll) clearInterval(ov.__lvWinPoll);
+                    ov.__lvWinPoll=setInterval(()=>{ try{ if(!ov.__lvWin || ov.__lvWin.closed){ clearInterval(ov.__lvWinPoll); ov.__lvWinPoll=null; ov.__lvWin=null; viewerReady=true; try{ ov.style.display=''; ov.__lvHidden=false; }catch(_){} try{ _rcFit&&_rcFit(); }catch(_){} showToast('뷰어 창을 닫아 메인 화면으로 복귀했습니다.'); } }catch(_){} }, 800);
+                    showToast('🪟 뷰어를 새 창으로 열었습니다. 다른 모니터로 자유롭게 옮기세요.');
+                }catch(e){ showToast('새 창 열기 실패: '+((e&&e.message)||e)); }
+            }
+            window._lvOpenWindow=_lvOpenWindow;
             function _lvWireTitle(){
-                const mn=ov.querySelector('#_lv-wmin'), mx=ov.querySelector('#_lv-wmax'), cl=ov.querySelector('#_lv-wclose');
+                const mn=ov.querySelector('#_lv-wmin'), mx=ov.querySelector('#_lv-wmax'), cl=ov.querySelector('#_lv-wclose'), pp=ov.querySelector('#_lv-wpop');
+                if(pp) pp.onclick=()=>{ try{ _lvOpenWindow(); }catch(_){} };
                 if(mn) mn.onclick=()=>{ try{ _lvMinToIcon(); }catch(_){} };
                 if(cl) cl.onclick=()=>{ try{ cleanup(); }catch(_){} };
                 if(mx){ mx.onclick=()=>{ try{ _lvToggleFloat(); }catch(_){} }; mx.title='별도 창'; }
@@ -7299,11 +7322,17 @@
 
             // 뷰어 준비(CBCT_READY) 전에는 보내둔 payload 를 모아 두었다가 준비되면 한 번에 보낸다.
             let viewerReady = false; const queue = [];
-            const post = (p)=>{ if(!p) return; try{ if(/LOAD/.test(String(p.type||''))){ const _emp=ov.querySelector('#_lv-empty'); if(_emp) _emp.style.display='none'; } }catch(_){}   /* 어떤 경로의 파일 로드든(로컬·클라우드·OS·더블클릭) 빈상태 오버레이를 확실히 숨김 — 드롭 후 화면 안 바뀌던 버그 수정 */ if(viewerReady){ try{ fr.contentWindow.postMessage(p, '*'); }catch(_){} } else queue.push(p); };
+            // 🪟 [별도 OS 창] 전송 타깃 — 팝업창(ov.__lvWin)이 살아있으면 그쪽, 아니면 iframe. (기본=iframe → 회귀 없음)
+            const _lvTarget = ()=>{ try{ if(ov.__lvWin && !ov.__lvWin.closed) return ov.__lvWin; }catch(_){} return fr && fr.contentWindow; };
+            // 별도 창으로 재동기화할 수 있도록 '현재 상태'(루트·목록·현재 로드·서랍 열림) 기억
+            ov.__lvHist = ov.__lvHist || { roots:null, manifest:null, load:null, drawer:false };
+            const _lvCapture = (p)=>{ try{ const t=String(p&&p.type||''); if(t==='RAYCLOUD_ROOTS') ov.__lvHist.roots=p; else if(t==='RAYCLOUD_MANIFEST') ov.__lvHist.manifest=p; else if(/^RAYCLOUD_LOAD_/.test(t)) ov.__lvHist.load=p; else if(t==='RAYCLOUD_OPEN_DRAWER') ov.__lvHist.drawer=true; }catch(_){} };
+            const post = (p)=>{ if(!p) return; try{ if(/LOAD/.test(String(p.type||''))){ const _emp=ov.querySelector('#_lv-empty'); if(_emp) _emp.style.display='none'; } }catch(_){}   /* 어떤 경로의 파일 로드든(로컬·클라우드·OS·더블클릭) 빈상태 오버레이를 확실히 숨김 — 드롭 후 화면 안 바뀌던 버그 수정 */ _lvCapture(p); if(viewerReady){ try{ _lvTarget().postMessage(p, '*'); }catch(_){} } else queue.push(p); };
             const onMsg = (ev)=>{
                 if(!ev.data || ev.data.type !== 'CBCT_READY') return;
                 viewerReady = true; try{ stat.style.display = 'none'; }catch(_){}
-                while(queue.length){ try{ fr.contentWindow.postMessage(queue.shift(), '*'); }catch(_){} }
+                while(queue.length){ try{ _lvTarget().postMessage(queue.shift(), '*'); }catch(_){} }
+                try{ if(ov.__lvReadyReplay){ const _r=ov.__lvReadyReplay; ov.__lvReadyReplay=null; setTimeout(_r, 140); } }catch(_){}   // 🪟 새 창 READY → 현재 상태 재동기
             };
             window.addEventListener('message', onMsg);
             const _origRemove = ov.remove.bind(ov);
@@ -7311,7 +7340,7 @@
             // 뷰어가 READY 를 안 보내는 구버전 대비 — 로드 후 일정 시간이 지나면 전송 시작
             fr.addEventListener('load', ()=>{
                 // 닫기 버튼은 이미 플로팅으로 항상 표시됨. (툴바 삽입은 하지 않음 — 모바일 가로 넘침·숨김 방지)
-                setTimeout(()=>{ if(!viewerReady){ viewerReady = true; try{ stat.style.display='none'; }catch(_){} while(queue.length){ try{ fr.contentWindow.postMessage(queue.shift(),'*'); }catch(_){} } } }, 2500);
+                setTimeout(()=>{ if(!viewerReady){ viewerReady = true; try{ stat.style.display='none'; }catch(_){} while(queue.length){ try{ _lvTarget().postMessage(queue.shift(),'*'); }catch(_){} } } }, 2500);
             });
 
             // 🧩 [공통 로더] pathArr/파일명으로 payload 생성→post (최초 로드·재사용 로드·드롭 로드 공용). siblings는 그때그때 재계산.
@@ -7424,14 +7453,14 @@
                     const nm = ev.data.name || ('AlphaK_Viewer_'+Date.now()+'.html');
                     const blob = ev.data.blob;
                     try{
-                        if(R.requireFolder){ const ok=await R.requireFolder(); if(!ok){ showToast('공유폴더를 먼저 지정하세요.'); try{ fr.contentWindow.postMessage({type:'RAYCLOUD_SAVED', error:'no-folder'}, '*'); }catch(_){} return; } }
+                        if(R.requireFolder){ const ok=await R.requireFolder(); if(!ok){ showToast('공유폴더를 먼저 지정하세요.'); try{ _lvTarget().postMessage({type:'RAYCLOUD_SAVED', error:'no-folder'}, '*'); }catch(_){} return; } }
                         const saved = await R.writeFile(nm, blob);   // 메인 공유폴더 루트에 저장
                         showToast('✅ 공유폴더에 저장됨: '+saved);
-                        try{ fr.contentWindow.postMessage({type:'RAYCLOUD_SAVED', name:saved}, '*'); }catch(_){}
+                        try{ _lvTarget().postMessage({type:'RAYCLOUD_SAVED', name:saved}, '*'); }catch(_){}
                         // 🔄 저장 즉시 반영: 뷰어 DATA 서랍(루트=저장 위치 목록 재전송+열기) + 부모 공유폴더 갤러리 재렌더(나가기 후 바로 보이게)
                         try{ await _rcSendManifest(R, [], post); post({ type:'RAYCLOUD_OPEN_DRAWER' }); }catch(_){}
                         try{ if(window._sfGotoPath) window._sfGotoPath(window.__sfPath||[]); }catch(_){}
-                    }catch(e){ showToast('저장 실패: '+(e.message||e)); try{ fr.contentWindow.postMessage({type:'RAYCLOUD_SAVED', error:String(e.message||e)}, '*'); }catch(_){} }
+                    }catch(e){ showToast('저장 실패: '+(e.message||e)); try{ _lvTarget().postMessage({type:'RAYCLOUD_SAVED', error:String(e.message||e)}, '*'); }catch(_){} }
                     return;
                 }
                 // 🗂 뷰어 DATA탭에서 미리보기 미지원 파일 클릭 → 공유폴더와 동일하게 OS 기본 프로그램으로 열기(없으면 연결 프로그램/다운로드)
