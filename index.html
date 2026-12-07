@@ -7391,7 +7391,25 @@
                 window.addEventListener('dragover', _onWinOver, true);
                 // 🖱 메인페이지 파일카드 드래그 '시작' 즉시 드롭존 표시 → 뷰어 '전체 영역'이 드롭 타깃(점선 상자 조준 불필요). 드롭/종료 시 숨김.
                 window.addEventListener('dragstart',()=>{ setTimeout(()=>{ try{ if((window.__sfDragFileRef&&window.__sfDragFileRef.length) && !(ov.__lvHidden||ov.style.display==='none')) dz.style.display='flex'; }catch(_){} },0); }, true);
-                window.addEventListener('dragend', ()=>{ try{ dz.style.display='none'; }catch(_){} }, true);
+                // 드래그 중 마지막 화면좌표 추적(dragend screenX/Y가 0으로 오는 브라우저 대비 폴백)
+                let _lastDragScreen=null;
+                window.addEventListener('drag', (e)=>{ try{ if(e.screenX||e.screenY) _lastDragScreen={x:e.screenX, y:e.screenY}; }catch(_){} }, true);
+                window.addEventListener('dragend', (e)=>{ try{ dz.style.display='none'; }catch(_){}
+                    // 🪟 [별도 OS 창에도 드래그앤드롭 통일] 네이티브 DnD는 창 경계를 못 넘으므로, 드래그 종료 지점(화면좌표)이 팝업 뷰어 창 영역 안이면 그 창으로 로드.
+                    try{
+                        const refs=(window.__sfDragFileRef&&window.__sfDragFileRef.length)?window.__sfDragFileRef.slice():null;
+                        const w=ov.__lvWin;
+                        if(refs && w && !w.closed){
+                            let px=(e&&typeof e.screenX==='number')?e.screenX:null, py=(e&&typeof e.screenY==='number')?e.screenY:null;
+                            if((!px && !py) && _lastDragScreen){ px=_lastDragScreen.x; py=_lastDragScreen.y; }
+                            const sx=w.screenX||0, sy=w.screenY||0, sw=w.outerWidth||0, sh=w.outerHeight||0;
+                            if(px!=null && sw>0 && px>=sx && px<=sx+sw && py>=sy && py<=sy+sh){
+                                try{ showToast('🪟 새 창 뷰어로 여는 중: '+((refs[0]&&refs[0].fname)||'파일')); }catch(_){}
+                                try{ _lvLoadDescs(refs); }catch(_){}
+                            }
+                        }
+                    }catch(_){}
+                }, true);
                 dz.addEventListener('dragover',(e)=>{ e.preventDefault(); try{ e.dataTransfer.dropEffect='copy'; }catch(_){} if(_hideT){ clearTimeout(_hideT); _hideT=null; } });
                 dz.addEventListener('drop', async(e)=>{ e.preventDefault(); e.stopPropagation(); try{ dz.style.display='none'; }catch(_){}
                     const refs=(window.__sfDragFileRef&&window.__sfDragFileRef.length)?window.__sfDragFileRef.slice():null;
