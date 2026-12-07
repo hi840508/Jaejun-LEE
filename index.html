@@ -1506,6 +1506,12 @@
     html[data-ak-theme="dark"] .messenger-drawer #msgr-titlebar{ background:#ffffff !important; }
     html[data-ak-theme="dark"] .messenger-drawer .chat-input-area{ background:#ffffff !important; border-top-color:#e9eaec !important; }
     html[data-ak-theme="dark"] .messenger-drawer textarea{ background:#f1f2f4 !important; color:#191919 !important; border-color:#e3e4e6 !important; }
+    /* ⚠ select도 동일 — 전역 다크 select(검정 배경)가 메신저 라이트 안 의뢰서(성별 등)를 검게 만들어 글씨가 안 보이던 버그 → 라이트로 고정 */
+    html[data-ak-theme="dark"] .messenger-drawer select{ background:#f1f2f4 !important; color:#191919 !important; border-color:#e3e4e6 !important; }
+    html[data-ak-theme="dark"] .messenger-drawer select option{ background:#ffffff !important; color:#191919 !important; }
+    /* 🖼 첨부 썸네일 카드 — 메신저 라이트 안에서 박스는 밝게, 타일/배지 글씨는 흰색 유지(다크 스윕이 어둡게 만들던 것 복원) */
+    html[data-ak-theme="dark"] .messenger-drawer ._atc-th{ background:#eef4f8 !important; border-color:#d4dde8 !important; }
+    html[data-ak-theme="dark"] .messenger-drawer ._atc-th *{ color:#fff !important; }
     /* ⚠ 초대링크복사 등 메신저(라이트) 내 .btn-outline — 다크용 호버 규칙(흰 글씨)이 적용돼 '흰 배경+흰 글씨'로 사라지던 버그 → 라이트에 맞게 어두운 글씨 고정 */
     html[data-ak-theme="dark"] .messenger-drawer .btn-outline{ background:#ffffff !important; color:#3a3a3a !important; border-color:#c9ccd1 !important; }
     html[data-ak-theme="dark"] .messenger-drawer .btn-outline:hover{ background:#f1f2f4 !important; color:#191919 !important; border-color:#9aa0a8 !important; }
@@ -9325,11 +9331,16 @@
                             +'</div>';
                     }).join('');
                     host.querySelectorAll('._atc-x').forEach(b=>{ b.addEventListener('click',(e)=>{ e.stopPropagation(); e.preventDefault(); const gi=Number(b.getAttribute('data-g')); const g=groups[gi]; if(g&&onRemove) onRemove(g.idxs.slice()); }); });
-                    // 🖼 지연 썸네일(이미지/영상/DICOM/PLY·STL·OBJ) — RCFolder.getThumb로 전 타입 통일. 클라우드 링크는 바이트 없음 → 타일 유지.
-                    (async()=>{ const R=window.RCFolder; if(!R||!R.getThumb) return; const cards=[].slice.call(host.querySelectorAll('._atc')); let i=0; const CONC=2;
-                        const _put=(box,src)=>{ try{ const img=document.createElement('img'); img.src=src; img.style.cssText='position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1;'; box.insertBefore(img, box.firstChild); }catch(_){} };
+                    // 🖼 지연 썸네일 — R.getThumb는 미정의라 안 썼음(= 썸네일이 전혀 안 뜨던 버그). 이미지는 objectURL, DICOM은 R.dicomImage로 직접 생성. 클라우드 링크는 바이트 없음 → 타일 유지.
+                    (async()=>{ const R=window.RCFolder||{}; const cards=[].slice.call(host.querySelectorAll('._atc')); let i=0; const CONC=2;
+                        const _IMG=/\.(png|jpe?g|gif|webp|bmp|svg)$/i;
+                        const _put=(box,src)=>{ try{ const img=document.createElement('img'); img.src=src; img.style.cssText='position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1;background:#0b0f14;'; box.insertBefore(img, box.firstChild); }catch(_){} };
                         async function w(){ while(i<cards.length){ const c=cards[i++]; const rep=Number(c.getAttribute('data-rep')); const f=files[rep]; if(!f||f.__cloudLink) continue; const box=c.querySelector('._atc-th'); if(!box||box.querySelector('img')) continue;
-                            try{ const t=await R.getThumb(f, f.type||'', f.name); if(t) _put(box,t); }catch(_){}
+                            const nm=String((f&&f.name)||'').toLowerCase();
+                            try{
+                                if(_IMG.test(nm)){ let src=''; try{ src=URL.createObjectURL(f); (window.__rcAttachThumbUrls=window.__rcAttachThumbUrls||[]).push(src); }catch(_){} if(src) _put(box, src); }
+                                else if(/\.dcm$/.test(nm) && R.dicomImage){ try{ const t=await R.dicomImage(f, 240); if(t) _put(box, t); }catch(_){} }
+                            }catch(_){}
                         } }
                         const ws=[]; for(let k=0;k<CONC;k++) ws.push(w()); await Promise.all(ws);
                     })();
