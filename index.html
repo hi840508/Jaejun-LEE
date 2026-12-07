@@ -7308,9 +7308,13 @@
                     if(!win){ showToast('팝업이 차단되었습니다. 브라우저에서 이 사이트의 팝업을 허용한 뒤 다시 시도하세요.'); return; }
                     ov.__lvWin=win; viewerReady=false;   // 새 창의 CBCT_READY 대기(그때 큐 전송 + 상태 재동기)
                     ov.__lvReadyReplay=_lvPopReplay;
-                    try{ ov.style.display='none'; ov.__lvHidden=true; }catch(_){}   // 메인 오버레이는 숨김(WebGL 2중 렌더 방지)
+                    // 🔌 '뷰어는 하나만' — 빌트인 iframe의 WebGL을 즉시 반납(about:blank)해 완전히 끈다. 새 창이 유일한 뷰어.
+                    try{ ov.style.display='none'; ov.__lvHidden=true; if(fr){ fr.src='about:blank'; } }catch(_){}
                     if(ov.__lvWinPoll) clearInterval(ov.__lvWinPoll);
-                    ov.__lvWinPoll=setInterval(()=>{ try{ if(!ov.__lvWin || ov.__lvWin.closed){ clearInterval(ov.__lvWinPoll); ov.__lvWinPoll=null; ov.__lvWin=null; viewerReady=true; try{ ov.style.display=''; ov.__lvHidden=false; }catch(_){} try{ _rcFit&&_rcFit(); }catch(_){} showToast('뷰어 창을 닫아 메인 화면으로 복귀했습니다.'); } }catch(_){} }, 800);
+                    ov.__lvWinPoll=setInterval(()=>{ try{ if(!ov.__lvWin || ov.__lvWin.closed){ clearInterval(ov.__lvWinPoll); ov.__lvWinPoll=null; ov.__lvWin=null;
+                        // ↩️ 새 창 닫힘 → 빌트인 뷰어 복구(iframe 재로드 후 READY 때 현재 상태 재동기)
+                        try{ viewerReady=false; ov.__lvReadyReplay=_lvPopReplay; if(fr){ fr.src='/cbct_suite.html?v='+Date.now(); } }catch(_){}
+                        try{ ov.style.display=''; ov.__lvHidden=false; }catch(_){} try{ _rcFit&&_rcFit(); }catch(_){} showToast('뷰어 창을 닫아 메인 화면으로 복귀했습니다.'); } }catch(_){} }, 800);
                     showToast('🪟 뷰어를 새 창으로 열었습니다. 다른 모니터로 자유롭게 옮기세요.');
                 }catch(e){ showToast('새 창 열기 실패: '+((e&&e.message)||e)); }
             }
