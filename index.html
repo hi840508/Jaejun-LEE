@@ -7495,7 +7495,7 @@
                         showToast('✅ 공유폴더에 저장됨: '+saved);
                         try{ _lvTarget().postMessage({type:'RAYCLOUD_SAVED', name:saved}, '*'); }catch(_){}
                         // 📌 Save 포인트 기록 — 저장/캡처 시 날짜·썸네일·소스·시점 저장(환자뷰 우측 목록)
-                        try{ if(ev.data.savepoint){ let _mrid=''; try{ _mrid=await window._sfMainRootId(); }catch(_){} const _pk=window.__rcViewerPatientKey||window.__sfPatientFilter||window.__selectedPatientKey||''; const _srcs=(window.__rcLV&&window.__rcLV.__srcRefs)?window.__rcLV.__srcRefs:[]; _spAdd(_pk, { name:saved, rootId:_mrid, kind:(ev.data.savepoint.kind||'viewer'), thumb:(ev.data.savepoint.thumb||''), view:(ev.data.savepoint.view||{}), sources:_srcs }); if(_pk && window.__sfPatientFilter===_pk){ try{ _spRenderRail(window.__sfOv||document, _pk); }catch(_){} } showToast('📌 Save 포인트 추가됨'); } }catch(_){}
+                        try{ if(ev.data.savepoint){ let _mrid=''; try{ const _rs=await window.RCFolder.listRoots(); const _ar=(_rs||[]).find(r=>r.active); _mrid=_ar?_ar.id:((_rs&&_rs[0])?_rs[0].id:''); }catch(_){} if(!_mrid){ try{ _mrid=await window._sfMainRootId(); }catch(_){} }   /* 🔧 writeFile은 '활성 루트'에 저장하므로 Save포인트 rootId도 활성 루트로 기록(주 루트≠활성 루트일 때 파일존재 확인 실패→목록 drop 방지) */ const _pk=window.__sfPatientFilter||window.__rcViewerPatientKey||window.__selectedPatientKey||''; const _srcs=(window.__rcLV&&window.__rcLV.__srcRefs)?window.__rcLV.__srcRefs:[]; _spAdd(_pk, { name:saved, rootId:_mrid, kind:(ev.data.savepoint.kind||'viewer'), thumb:(ev.data.savepoint.thumb||''), view:(ev.data.savepoint.view||{}), sources:_srcs }); try{ if(_pk) _spRenderRail(window.__sfOv||document, _pk); }catch(_){} showToast('📌 Save 포인트 추가됨'); } }catch(_){}
                         // 🔄 저장 즉시 반영: 뷰어 DATA 서랍(루트=저장 위치 목록 재전송+열기) + 부모 공유폴더 갤러리 재렌더(나가기 후 바로 보이게)
                         try{ await _rcSendManifest(R, [], post); post({ type:'RAYCLOUD_OPEN_DRAWER' }); }catch(_){}
                         try{ if(window._sfGotoPath) window._sfGotoPath(window.__sfPath||[]); }catch(_){}
@@ -8509,7 +8509,7 @@
                     let recs=_spForPatient(pk);
                     // 🧹 파일 실존 확인 — 프로젝트 파일이 삭제됐으면 목록에서도 제거(사용자가 메인 폴더에서 지우면 사라짐)
                     const R=window.RCFolder;
-                    if(R&&R.getFileAtRoot&&recs.length){ const alive=[]; for(const r of recs){ let ok=true; try{ const parts=String(r.name||'').split('/'); const fn=parts.pop(); const f=await R.getFileAtRoot(r.rootId, parts, fn); ok=!!f; }catch(_){ ok=true; } if(ok) alive.push(r); else _spDel(pk, r.id); } recs=alive; }
+                    if(R&&R.getFileAtRoot&&recs.length){ const alive=[]; for(const r of recs){ let ok=true; try{ const parts=String(r.name||'').split('/'); const fn=parts.pop(); let f=await R.getFileAtRoot(r.rootId, parts, fn); if(!f && R.getFileAt){ try{ f=await R.getFileAt(parts, fn); }catch(_){} }   /* 활성 루트 폴백 — 과거 잘못된 rootId로 기록된 포인트도 파일이 있으면 유지 */ ok=!!f; }catch(_){ ok=true; } if(ok) alive.push(r); else _spDel(pk, r.id); } recs=alive; }
                     if(window.__sfPatientFilter!==pk) return;
                     let rail=host.querySelector('#_sp-rail');
                     if(!recs.length){ if(rail) rail.remove(); grid.style.paddingRight=''; return; }
