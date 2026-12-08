@@ -7427,14 +7427,17 @@
                 ov.appendChild(dz);
                 let _hideT=null;
                 const _loadable=(e)=>{ const hasInt=(window.__sfDragFileRef&&window.__sfDragFileRef.length); let hasOs=false; try{ hasOs=!!(e.dataTransfer)&&Array.prototype.indexOf.call(e.dataTransfer.types||[],'Files')>=0; }catch(_){} return hasInt||hasOs; };
-                const _onWinOver=(e)=>{ try{ if(ov.__lvHidden||ov.style.display==='none') return; if(!_loadable(e)) return; dz.style.display='flex'; if(_hideT) clearTimeout(_hideT); _hideT=setTimeout(()=>{ dz.style.display='none'; }, 900); }catch(_){} };
+                // 🧩 iframe이 HTML5 드래그 이벤트를 가로채 드롭존(부모 오버레이)이 못 받는 문제 → 드래그 중엔 iframe pointer-events:none, 끝나면 복원.
+                const _dzFrameOff=()=>{ try{ if(fr) fr.style.pointerEvents='none'; }catch(_){} };
+                const _dzFrameOn=()=>{ try{ if(fr) fr.style.pointerEvents=''; }catch(_){} };
+                const _onWinOver=(e)=>{ try{ if(ov.__lvHidden||ov.style.display==='none') return; if(!_loadable(e)) return; dz.style.display='flex'; _dzFrameOff(); if(_hideT) clearTimeout(_hideT); _hideT=setTimeout(()=>{ dz.style.display='none'; _dzFrameOn(); }, 900); }catch(_){} };
                 window.addEventListener('dragover', _onWinOver, true);
                 // 🖱 메인페이지 파일카드 드래그 '시작' 즉시 드롭존 표시 → 뷰어 '전체 영역'이 드롭 타깃(점선 상자 조준 불필요). 드롭/종료 시 숨김.
-                window.addEventListener('dragstart',()=>{ setTimeout(()=>{ try{ if((window.__sfDragFileRef&&window.__sfDragFileRef.length) && !(ov.__lvHidden||ov.style.display==='none')) dz.style.display='flex'; }catch(_){} },0); }, true);
+                window.addEventListener('dragstart',()=>{ setTimeout(()=>{ try{ if((window.__sfDragFileRef&&window.__sfDragFileRef.length) && !(ov.__lvHidden||ov.style.display==='none')){ dz.style.display='flex'; _dzFrameOff(); } }catch(_){} },0); }, true);
                 // 드래그 중 마지막 화면좌표 추적(dragend screenX/Y가 0으로 오는 브라우저 대비 폴백)
                 let _lastDragScreen=null;
                 window.addEventListener('drag', (e)=>{ try{ if(e.screenX||e.screenY) _lastDragScreen={x:e.screenX, y:e.screenY}; }catch(_){} }, true);
-                window.addEventListener('dragend', (e)=>{ try{ dz.style.display='none'; }catch(_){}
+                window.addEventListener('dragend', (e)=>{ try{ dz.style.display='none'; }catch(_){} _dzFrameOn();
                     // 🪟 [별도 OS 창에도 드래그앤드롭 통일] 네이티브 DnD는 창 경계를 못 넘으므로, 드래그 종료 지점(화면좌표)이 팝업 뷰어 창 영역 안이면 그 창으로 로드.
                     try{
                         const refs=(window.__sfDragFileRef&&window.__sfDragFileRef.length)?window.__sfDragFileRef.slice():null;
@@ -7451,7 +7454,7 @@
                     }catch(_){}
                 }, true);
                 dz.addEventListener('dragover',(e)=>{ e.preventDefault(); try{ e.dataTransfer.dropEffect='copy'; }catch(_){} if(_hideT){ clearTimeout(_hideT); _hideT=null; } });
-                dz.addEventListener('drop', async(e)=>{ e.preventDefault(); e.stopPropagation(); try{ dz.style.display='none'; }catch(_){}
+                dz.addEventListener('drop', async(e)=>{ e.preventDefault(); e.stopPropagation(); try{ dz.style.display='none'; }catch(_){} _dzFrameOn();
                     const refs=(window.__sfDragFileRef&&window.__sfDragFileRef.length)?window.__sfDragFileRef.slice():null;
                     const files=(e.dataTransfer&&e.dataTransfer.files)?Array.prototype.slice.call(e.dataTransfer.files):[];
                     try{ _lvShow(); }catch(_){}
