@@ -6710,8 +6710,6 @@
             try{ window._openPatientOrders(key); }catch(_){}
             // 🖥 뷰어 독이 켜져 있으면, 환자 전환 시 하단 뷰어 위치도 즉시 재보정
             try{ if(window.__rcViewerDock && window.__rcFitViewer) setTimeout(window.__rcFitViewer, 60); }catch(_){}
-            // 🖥 [수정] 뷰어가 최대화/전체로 떠 파일카드를 덮고 있으면, 패널이 뜬 뒤 독 모드로 전환해 카드가 항상 보이게
-            try{ window._rcDockViewerSoon&&window._rcDockViewerSoon(); }catch(_){}
         };
         // 🖥 [뷰어 독] 환자 파일카드(접이식 그리드) + 하단 3D 뷰어를 한 화면에 — 캡처 목업처럼 통합.
         //    진입 = 환자 카드의 '뷰어' 버튼. 파일검색(그리드)을 그 환자로 열고, 하단에 실시간 뷰어를 임베드한다.
@@ -6730,31 +6728,6 @@
         // 🧲 독 모드 ON 동안 하단 뷰어 위치를 주기적으로 재보정(그리드 접힘/환자전환/셀렉트바 등장에 대응). 값이 바뀔 때만 적용.
         // ⚡ fit 호출을 rAF로 합쳐(프레임당 1회) 강제 레이아웃(getBoundingClientRect) 폭주 방지 — 반응성 개선
         window._rcFitSoon = function(){ if(window._rcFitRAF) return; window._rcFitRAF=requestAnimationFrame(function(){ window._rcFitRAF=0; try{ window.__rcFitViewer&&window.__rcFitViewer(); }catch(_){} }); };
-        // 🖥 [카드가 뷰어에 가려지는 문제 수정] 환자 선택 시 뷰어가 최대화/전체로 떠 파일카드를 덮으면,
-        //    파일 패널(#_sf-grid)이 뜬 뒤 '독 모드'로 전환해 그리드 아래로 끼워 넣어 파일카드가 항상 보이게 한다.
-        //    (그리드가 생긴 뒤에만 도킹→fit 하므로 '그리드 못 찾아 뷰어 닫힘' 위험 없음. 별도 OS 창(float)·숨김이면 건드리지 않음.)
-        window._rcDockViewerSoon = function(){
-            try{
-                const _lv=window.__rcLV;
-                const _alive=_lv && _lv.ov && document.body.contains(_lv.ov) && !_lv.ov.__lvDead && _lv.ov.style.display!=='none' && !_lv.ov.__lvHidden && !_lv.ov.__lvFloat;
-                if(!_alive) return;
-                let tries=0;
-                const tick=()=>{
-                    tries++;
-                    const grid=document.querySelector('#rc-folder-page #_sf-grid');
-                    if(grid){
-                        try{ _lv.ov.__lvMaxed=false; }catch(_){}                        // 최대화 해제(카드 가림 방지)
-                        if(!window.__rcViewerDock){ window.__rcViewerDock=true; document.body.classList.add('rc-vdock'); try{ window._rcEnsureDockSplitter&&window._rcEnsureDockSplitter(); }catch(_){} try{ window._rcDockStart&&window._rcDockStart(); }catch(_){} }
-                        const _cur=parseInt(document.documentElement.style.getPropertyValue('--rc-dock-grid-h')||'0',10)||0;
-                        if(_cur<=40) document.documentElement.style.setProperty('--rc-dock-grid-h','320px');   // 접혀 있으면 카드 보이는 높이로
-                        try{ if(window.__rcFitViewer){ window.__rcFitViewer(); setTimeout(window.__rcFitViewer,160); setTimeout(window.__rcFitViewer,440); } }catch(_){}
-                        return;
-                    }
-                    if(tries<40) setTimeout(tick,50);   // 패널(그리드) 생성 대기 — 최대 2초
-                };
-                tick();
-            }catch(_){}
-        };
         window._rcDockStart = function(){
             // 🪟 리사이즈/스크롤 시 즉시(rAF) 보정 — 폴링은 느슨하게(백업용)해 유휴 시 강제 리플로우 최소화
             if(!window.__rcDockResizeHook){ window.__rcDockResizeHook=1; window.addEventListener('resize', function(){ if(window.__rcViewerDock) window._rcFitSoon(); }, {passive:true}); }
@@ -8601,8 +8574,8 @@
                 const _ptMod=(f)=>{ const m=String(f.modality||'').toLowerCase(); const nm=String(f.fname||'').toLowerCase();
                     if(/\.(ply|stl|obj|glb|gltf)$/.test(nm)||m.indexOf('ios')>=0||m.indexOf('scan')>=0) return '3D';
                     if(m==='ct'||m.indexOf('ct')>=0||m.indexOf('cbct')>=0) return 'CT';
-                    if(/\.(pdf|docx?|xlsx?|pptx?|ppt|xls|doc|txt|hwp|csv)$/.test(nm)) return 'Doc.';
-                    if(/\.(png|jpe?g|gif|webp|bmp|heic|tiff?)$/.test(nm)||m.indexOf('face')>=0) return 'image';
+                    if(/\.(pdf|docx?|xlsx?|pptx?|ppt|xls|doc|txt|hwp|csv)$/.test(nm)) return 'Document';
+                    if(/\.(png|jpe?g|gif|webp|bmp|heic|tiff?)$/.test(nm)||m.indexOf('face')>=0) return 'Image';
                     if(/\.dcm$/.test(nm)||m.indexOf('pano')>=0||m.indexOf('px')>=0||m.indexOf('ceph')>=0||m.indexOf('periapical')>=0||m.indexOf('peri')>=0||m.indexOf('intraoral')>=0||m.indexOf('iox')>=0||m.indexOf('x-ray')>=0||m.indexOf('xray')>=0) return 'X-ray';
                     return 'Others'; };
                 files.forEach(f=>{ try{ f.__mchip=_ptMod(f); }catch(_){ f.__mchip='Others'; } });
@@ -8634,7 +8607,7 @@
                         +'</div>'; };
                 const secStyle='display:grid;grid-template-columns:repeat(auto-fill,minmax('+zoom+'px,1fr));gap:12px;';
                 // 🏷 상단 모달리티 칩 + 정렬/줌 (캡처 디자인: All/CT/Pano/IOX/IOS/Face/Others · New to old)
-                const _CHIPS=['All','CT','X-ray','image','Doc.','3D','Others'];
+                const _CHIPS=['All','CT','X-ray','Image','Document','3D','Others'];
                 const _present=new Set(); files.forEach(f=>_present.add(f.__mchip));
                 if(window.__ptChip && window.__ptChip!=='All' && !_present.has(window.__ptChip)) window.__ptChip='All';   // 🧹 현재 칩이 이 환자에 없으면 All로(카드 전부 숨김 방지)
                 const _curChip=window.__ptChip||'All';
@@ -9017,12 +8990,12 @@
                 const _mlMod=(it)=>{ const nm=String(it.fname||'').toLowerCase(); const pp=String((it.pathArr||[]).join('/')).toLowerCase(); const m=String(it.modality||'').toLowerCase(); const hay=' '+m+' '+pp+' '+nm+' ';
                     if(/\.(ply|stl|obj|glb|gltf)$/.test(nm)||/[^a-z]ios[^a-z]/.test(hay)||hay.indexOf('scan')>=0) return '3D';
                     if((Number(it.series)||0)>1||/[^a-z]ct[^a-z]/.test(hay)||hay.indexOf('cbct')>=0||hay.indexOf('시리즈')>=0) return 'CT';
-                    if(/\.(pdf|docx?|xlsx?|pptx?|ppt|xls|doc|txt|hwp|csv)$/.test(nm)) return 'Doc.';
-                    if(/\.(png|jpe?g|gif|webp|bmp|heic|tiff?)$/.test(nm)||hay.indexOf('face')>=0||hay.indexOf('얼굴')>=0) return 'image';
+                    if(/\.(pdf|docx?|xlsx?|pptx?|ppt|xls|doc|txt|hwp|csv)$/.test(nm)) return 'Document';
+                    if(/\.(png|jpe?g|gif|webp|bmp|heic|tiff?)$/.test(nm)||hay.indexOf('face')>=0||hay.indexOf('얼굴')>=0) return 'Image';
                     if(/\.dcm$/.test(nm)||hay.indexOf('pano')>=0||/[^a-z]px[^a-z]/.test(hay)||hay.indexOf('ceph')>=0||hay.indexOf('periapical')>=0||hay.indexOf('peri')>=0||hay.indexOf('intraoral')>=0||hay.indexOf('iox')>=0||hay.indexOf('x-ray')>=0||hay.indexOf('xray')>=0) return 'X-ray';
                     return 'Others'; };
                 all.forEach(it=>{ try{ it.__mchip=_mlMod(it); }catch(_){ it.__mchip='Others'; } });
-                const _mlCHIPS=['All','CT','X-ray','image','Doc.','3D','Others'];
+                const _mlCHIPS=['All','CT','X-ray','Image','Document','3D','Others'];
                 const _present=new Set(); all.forEach(it=>_present.add(it.__mchip));
                 if(window.__mlChip && window.__mlChip!=='All' && !_present.has(window.__mlChip)) window.__mlChip='All';   // 🧹 현재 칩이 없으면 All로(카드 전부 숨김 방지)
                 const _curChip=window.__mlChip||'All';
