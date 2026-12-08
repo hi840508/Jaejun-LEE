@@ -7357,6 +7357,7 @@
             // 🧩 [공통 로더] pathArr/파일명으로 payload 생성→post (최초 로드·재사용 로드·드롭 로드 공용). siblings는 그때그때 재계산.
             async function _lvLoadFile(pa, fn, also){
                 if(!fn) return;
+                try{ var _rid=''; try{ _rid=localStorage.getItem('rc_active_root')||''; }catch(_){} if(window.__rcLV) window.__rcLV.__srcRefs=[{rootId:_rid, rpath:((pa&&pa.length)?pa.join('/')+'/':'')+fn, fname:fn, cloud:false, mime:'', size:0}]; }catch(_){}   // 📌 Save 포인트 복원용 소스 기록
                 try{ const _emp=ov.querySelector('#_lv-empty'); if(_emp) _emp.style.display='none'; }catch(_){}   /* 파일 로드 시작 → 빈 상태(드래그 안내) 숨김 */
                 let R2 = window.RCFolder; if(!R2 || !R2.supported){ R2 = Object.assign({ listAt:async()=>({files:[]}) }, R2||{}); }
                 let sibs=[]; try{ const cur=await R2.listAt(pa)||{}; sibs=(cur.files||[]).map(ff=> typeof ff==='string'?ff:((ff&&ff.fname)||(ff&&ff.name)||'')).filter(Boolean); }catch(_){}
@@ -7383,7 +7384,7 @@
                 isOpen:()=>!((ov.style.display==='none')||ov.__lvHidden),
                 // 🔄 뷰어 새로 시작 — iframe 리로드 + 준비상태/큐 초기화(환자 전환 시 이전 3D 데이터 잔존 방지)
                 reset:()=>{ try{ viewerReady=false; queue.length=0; ov.__lvMaxed=false; try{ window.__rcApplied=[]; }catch(_){} const _f=ov.querySelector('#_lv-frame')||fr; if(_f) _f.src='/cbct_suite.html?v='+Date.now(); try{ stat.style.display=''; }catch(_){} try{ const _emp=ov.querySelector('#_lv-empty'); if(_emp) _emp.style.display='flex'; }catch(_){} }catch(_){} },
-                loadPath:_lvLoadFile };
+                loadPath:_lvLoadFile, loadRefs:_lvLoadDescs };
             try{ if(window.__rcUpdateViewerFab) window.__rcUpdateViewerFab(); }catch(_){}
             // 🪟 별도 창 전용 모드(기본 ON) — 뷰어가 생성되면 즉시 별도 OS 창으로 띄운다(도킹/임베드 미사용, 불안정 제거).
             //    빌트인 iframe은 _lvOpenWindow가 about:blank로 비우고 통신 허브로만 쓴다. 롤백: window.__VIEWER_WIN_ONLY=false.
@@ -7435,6 +7436,7 @@
                 // 📦 메인페이지 내부 파일카드 ref → 뷰어 로드(로컬 우선, 클라우드/실패는 기존 열기로 폴백)
                 async function _lvLoadDescs(refs){
                     const r0=refs[0]; if(!r0) return;
+                    try{ if(window.__rcLV) window.__rcLV.__srcRefs=(refs||[]).map(r=>({rootId:r.rootId, rpath:r.rpath, fname:r.fname||String(r.rpath||'').split('/').pop(), cloud:!!r.cloud, mime:r.mime||'', size:Number(r.size)||0})); }catch(_){}   // 📌 Save 포인트 복원용 소스 기록
                     try{ if(r0.rootId && window.RCFolder && window.RCFolder.setActiveRoot) await window.RCFolder.setActiveRoot(r0.rootId); }catch(_){}
                     const parts=String(r0.rpath||'').split('/'); const fn=parts.pop();
                     if(!fn){ showToast('열 파일 정보가 없습니다.'); return; }
@@ -7492,6 +7494,8 @@
                         const saved = await R.writeFile(nm, blob);   // 메인 공유폴더 루트에 저장
                         showToast('✅ 공유폴더에 저장됨: '+saved);
                         try{ _lvTarget().postMessage({type:'RAYCLOUD_SAVED', name:saved}, '*'); }catch(_){}
+                        // 📌 Save 포인트 기록 — 저장/캡처 시 날짜·썸네일·소스·시점 저장(환자뷰 우측 목록)
+                        try{ if(ev.data.savepoint){ let _mrid=''; try{ _mrid=await window._sfMainRootId(); }catch(_){} const _pk=window.__rcViewerPatientKey||window.__sfPatientFilter||window.__selectedPatientKey||''; const _srcs=(window.__rcLV&&window.__rcLV.__srcRefs)?window.__rcLV.__srcRefs:[]; _spAdd(_pk, { name:saved, rootId:_mrid, kind:(ev.data.savepoint.kind||'viewer'), thumb:(ev.data.savepoint.thumb||''), view:(ev.data.savepoint.view||{}), sources:_srcs }); if(_pk && window.__sfPatientFilter===_pk){ try{ _spRenderRail(window.__sfOv||document, _pk); }catch(_){} } showToast('📌 Save 포인트 추가됨'); } }catch(_){}
                         // 🔄 저장 즉시 반영: 뷰어 DATA 서랍(루트=저장 위치 목록 재전송+열기) + 부모 공유폴더 갤러리 재렌더(나가기 후 바로 보이게)
                         try{ await _rcSendManifest(R, [], post); post({ type:'RAYCLOUD_OPEN_DRAWER' }); }catch(_){}
                         try{ if(window._sfGotoPath) window._sfGotoPath(window.__sfPath||[]); }catch(_){}
@@ -8477,6 +8481,57 @@
                 })();
             }
             // 🧑‍⚕️ 환자 필터 뷰 — 같은 파일 목록 UI(날짜별 카드 그리드)로 '그 환자의 데이터만' 표시. 선택 해제는 로컬/클라우드 저장소 클릭.
+            // 📌 ========== Save 포인트(멀티뷰어 저장/캡처 시점) ========== (환자뷰 우측 목록)
+            function _spKey(){ return 'rc_savepoints_v1'; }
+            function _spAll(){ try{ return JSON.parse(localStorage.getItem(_spKey())||'{}')||{}; }catch(_){ return {}; } }
+            function _spSaveAll(m){ try{ localStorage.setItem(_spKey(), JSON.stringify(m)); }catch(_){} }
+            function _spForPatient(pk){ const m=_spAll(); return (m[pk||'__none__']||[]).slice().sort((a,b)=>(b.ts||0)-(a.ts||0)); }
+            function _spAdd(pk, rec){ pk=pk||'__none__'; const m=_spAll(); const arr=m[pk]||[]; rec.id='sp_'+Date.now()+'_'+Math.random().toString(36).slice(2,7); rec.ts=Date.now(); arr.push(rec); m[pk]=arr.slice(-80); _spSaveAll(m); return rec; }
+            function _spDel(pk, id){ pk=pk||'__none__'; const m=_spAll(); m[pk]=(m[pk]||[]).filter(r=>r.id!==id); _spSaveAll(m); }
+            function _spFmtTs(ts){ try{ const d=new Date(Number(ts)||0); const p=n=>String(n).padStart(2,'0'); return d.getFullYear()+'.'+p(d.getMonth()+1)+'.'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes()); }catch(_){ return ''; } }
+            // 🗑 프로젝트 파일 삭제(메인 폴더) — 지우면 환자뷰에서도 사라짐
+            async function _spDelFile(rec){ try{ if(!rec||!rec.name) return; if(window._sfDeleteDescsUI){ await window._sfDeleteDescsUI([{rootId:rec.rootId, rpath:rec.name}], {silent:true}, ()=>{}); return; } const R=window.RCFolder; if(R&&R.deleteFile){ const parts=String(rec.name).split('/'); const fn=parts.pop(); await R.deleteFile(parts, fn); } }catch(_){} }
+            // 📌 Save 포인트 클릭 → 뷰어 열기 + 소스 재로드 + 저장 시점 복원
+            async function _spOpen(rec){ if(!rec) return;
+                try{
+                    try{ if(window.__sfPatientFilter && window._sbOpenPatientViewer) window._sbOpenPatientViewer(window.__sfPatientFilter); }catch(_){}
+                    try{ if(window.__rcLV && window.__rcLV.show) window.__rcLV.show(); }catch(_){}
+                    const srcs=(rec.sources||[]).filter(s=>s&&s.rpath);
+                    if(srcs.length && window.__rcLV && window.__rcLV.loadRefs){ try{ await window.__rcLV.loadRefs(srcs); }catch(_){} }
+                    if(window.__rcLV && window.__rcLV.post){ setTimeout(()=>{ try{ window.__rcLV.post({type:'RAYCLOUD_RESTORE_VIEW', view:rec.view||{}}); }catch(_){} }, srcs.length?1600:350); }
+                    showToast('📌 Save 포인트 — 저장 시점으로 여는 중…');
+                }catch(_){ showToast('Save 포인트 열기 실패'); }
+            }
+            // 📌 환자뷰 우측 Save 포인트 레일 렌더(그리드 우측에 absolute 패널 — 기존 그리드 레이아웃 비침범)
+            async function _spRenderRail(ov, pk){
+                try{
+                    const host=(ov&&ov.querySelector)?ov:document; const grid=host.querySelector('#_sf-grid'); if(!grid) return;
+                    let recs=_spForPatient(pk);
+                    // 🧹 파일 실존 확인 — 프로젝트 파일이 삭제됐으면 목록에서도 제거(사용자가 메인 폴더에서 지우면 사라짐)
+                    const R=window.RCFolder;
+                    if(R&&R.getFileAtRoot&&recs.length){ const alive=[]; for(const r of recs){ let ok=true; try{ const parts=String(r.name||'').split('/'); const fn=parts.pop(); const f=await R.getFileAtRoot(r.rootId, parts, fn); ok=!!f; }catch(_){ ok=true; } if(ok) alive.push(r); else _spDel(pk, r.id); } recs=alive; }
+                    if(window.__sfPatientFilter!==pk) return;
+                    let rail=host.querySelector('#_sp-rail');
+                    if(!recs.length){ if(rail) rail.remove(); grid.style.paddingRight=''; return; }
+                    try{ if(getComputedStyle(grid).position==='static') grid.style.position='relative'; }catch(_){}
+                    if(!rail){ rail=document.createElement('div'); rail.id='_sp-rail'; grid.appendChild(rail); }
+                    rail.style.cssText='position:absolute;top:0;right:0;width:190px;height:100%;overflow-y:auto;border-left:1px solid #d7dee9;background:#f7f9fc;padding:12px 10px 24px;box-sizing:border-box;z-index:4;';
+                    grid.style.paddingRight='202px';
+                    const ESC=(typeof _sfEsc==='function')?_sfEsc:(s=>String(s==null?'':s));
+                    rail.innerHTML='<div style="font-size:12.5px;font-weight:800;color:#0f2f52;margin:0 0 10px;display:flex;align-items:center;gap:6px;">📌 Save 포인트 <span style="color:#64748b;font-weight:700;">('+recs.length+')</span></div>'
+                      + recs.map(r=>'<div class="_sp-item" data-id="'+ESC(r.id)+'" title="클릭=저장 시점으로 열기" style="position:relative;margin-bottom:10px;border:1px solid #d7dee9;border-radius:10px;overflow:hidden;background:#fff;cursor:pointer;box-shadow:0 1px 3px rgba(16,34,54,.07);">'
+                          +'<div style="width:100%;height:98px;background:#0b0d10;background-size:cover;background-position:center;background-repeat:no-repeat;'+(r.thumb?('background-image:url('+JSON.stringify(r.thumb)+');'):'')+'"></div>'
+                          +'<button class="_sp-del" title="삭제(프로젝트 파일도 삭제)" style="position:absolute;top:5px;right:5px;width:20px;height:20px;border:none;border-radius:50%;background:rgba(11,13,16,.72);color:#fff;font-size:12px;font-weight:800;cursor:pointer;display:flex;align-items:center;justify-content:center;z-index:3;line-height:1;">×</button>'
+                          +'<span style="position:absolute;top:5px;left:5px;font-size:9px;font-weight:800;color:#0b0d10;background:#c4e000;border-radius:5px;padding:1px 6px;z-index:2;">'+(r.kind==='capture'?'캡처':'뷰어')+'</span>'
+                          +'<div style="padding:7px 8px 8px;"><div style="font-size:10.5px;font-weight:700;color:#0f2f52;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">'+ESC(_spFmtTs(r.ts))+'</div></div>'
+                        +'</div>').join('');
+                    rail.querySelectorAll('._sp-item').forEach(el=>{ const id=el.getAttribute('data-id'); const rec=recs.find(r=>r.id===id);
+                        el.addEventListener('click',(e)=>{ if(e.target.closest('._sp-del')) return; _spOpen(rec); });
+                        const db=el.querySelector('._sp-del'); if(db) db.addEventListener('click',async(e)=>{ e.stopPropagation(); if(!confirm('이 Save 포인트를 삭제할까요?\n(메인 폴더의 프로젝트 파일도 함께 삭제됩니다)')) return; await _spDelFile(rec); _spDel(pk, id); try{ _spRenderRail(ov, pk); }catch(_){} });
+                    });
+                }catch(_){}
+            }
+            try{ window._spRenderRail=_spRenderRail; window._spAdd=_spAdd; }catch(_){}
             async function _sfRenderPatientGrid(ov, key){
                 const grid=ov.querySelector('#_sf-grid'); if(!grid) return;
                 const ESC=(typeof _sfEsc==='function')?_sfEsc:(s=>String(s==null?'':s));
@@ -8650,6 +8705,7 @@
                     } }
                     const ws=[]; for(let k=0;k<CONC;k++) ws.push(w()); await Promise.all(ws);
                 })();
+                try{ _spRenderRail(ov, key); }catch(_){}   // 📌 환자뷰 우측 Save 포인트 레일
             }
             async function _sfRenderCloudList(ov){
                 window.__sfCloudReload=()=>{ try{ _sfRenderCloudList(ov); }catch(_){} };
