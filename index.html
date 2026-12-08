@@ -6715,20 +6715,14 @@
         //    진입 = 환자 카드의 '뷰어' 버튼. 파일검색(그리드)을 그 환자로 열고, 하단에 실시간 뷰어를 임베드한다.
         window._sbOpenPatientViewer = function(key){
             try{
-                window.__rcViewerDock = true;
-                document.body.classList.add('rc-vdock');
-                // 그리드 패널 기본 펼침(마지막 접힘상태 유지하되 최초엔 펼침)
-                if(!document.documentElement.style.getPropertyValue('--rc-dock-grid-h')) document.documentElement.style.setProperty('--rc-dock-grid-h','300px');
-                window._rcEnsureDockSplitter&&window._rcEnsureDockSplitter();
-                window._rcDockStart&&window._rcDockStart();
-                // 1) 해당 환자로 파일검색 그리드 열기(선택 + 렌더)
+                // 🪟 도킹 제거 — 환자 파일카드는 메인 영역에 띄우고, 뷰어는 '별도 OS 창'으로만 연다(불안정한 하단 도킹 폐지).
+                // 1) 해당 환자로 파일검색 그리드 열기(선택 + 렌더) → 파일 카드를 별도 뷰어 창으로 드래그해 연다.
                 try{ window._sbOpenPatient(key); }catch(_){}
-                // 2) 싱글톤 뷰어 표시(살아있으면 그대로, 없으면 생성) — 파일은 카드에서 열람
+                // 2) 싱글톤 뷰어를 별도 창으로 (살아있으면 포커스, 없으면 생성 시 자동 팝). show()=별도창(기본 ON).
                 try{
                     if(window.__rcLV && window.__rcLV.ov && document.body.contains(window.__rcLV.ov) && !window.__rcLV.ov.__lvDead){ window.__rcLV.show(); }
                     else if(window.rcOpenInLiveViewer){ window.rcOpenInLiveViewer([], null); }
                 }catch(_){}
-                try{ if(window.__rcFitViewer) window.__rcFitViewer(); setTimeout(()=>{ try{ window.__rcFitViewer&&window.__rcFitViewer(); }catch(_){} },300); setTimeout(()=>{ try{ window.__rcFitViewer&&window.__rcFitViewer(); }catch(_){} },700); }catch(_){}
             }catch(e){ showToast('뷰어를 열 수 없습니다.'); }
         };
         // 🧲 독 모드 ON 동안 하단 뷰어 위치를 주기적으로 재보정(그리드 접힘/환자전환/셀렉트바 등장에 대응). 값이 바뀔 때만 적용.
@@ -7377,7 +7371,10 @@
                 try{ setTimeout(()=>{ try{ stat.style.display='none'; }catch(_){} }, _showedStat?1600:200); }catch(_){}
             }
             // 🧩 [메신저식 컨트롤러] 표시/숨김/토글 — 외부(FAB·드롭·호출부)에서 재사용.
-            const _lvShow=()=>{ try{ ov.style.display='flex'; ov.style.pointerEvents=''; ov.__lvHidden=false; }catch(_){} try{ if(viewerReady) stat.style.display='none'; }catch(_){} try{ _rcFit(); }catch(_){} try{ if(window.__rcUpdateViewerFab) window.__rcUpdateViewerFab(); }catch(_){} };
+            const _lvShow=()=>{
+                // 🪟 별도 창 전용(기본 ON): '표시'=별도 OS 창 열기/포커스. 빌트인 도킹 오버레이는 띄우지 않는다(불안정 제거).
+                if(window.__VIEWER_WIN_ONLY!==false){ try{ _lvOpenWindow(); }catch(_){} return; }
+                try{ ov.style.display='flex'; ov.style.pointerEvents=''; ov.__lvHidden=false; }catch(_){} try{ if(viewerReady) stat.style.display='none'; }catch(_){} try{ _rcFit(); }catch(_){} try{ if(window.__rcUpdateViewerFab) window.__rcUpdateViewerFab(); }catch(_){} };
             const _lvHide=()=>{ try{ window._lvClose&&window._lvClose(); }catch(_){} };
             window.__rcLV = { ov:ov, post:post, show:_lvShow, hide:_lvHide,
                 toggle:()=>{ ((ov.style.display==='none')||ov.__lvHidden)?_lvShow():_lvHide(); },
@@ -7386,6 +7383,9 @@
                 reset:()=>{ try{ viewerReady=false; queue.length=0; ov.__lvMaxed=false; try{ window.__rcApplied=[]; }catch(_){} const _f=ov.querySelector('#_lv-frame')||fr; if(_f) _f.src='/cbct_suite.html?v='+Date.now(); try{ stat.style.display=''; }catch(_){} try{ const _emp=ov.querySelector('#_lv-empty'); if(_emp) _emp.style.display='flex'; }catch(_){} }catch(_){} },
                 loadPath:_lvLoadFile };
             try{ if(window.__rcUpdateViewerFab) window.__rcUpdateViewerFab(); }catch(_){}
+            // 🪟 별도 창 전용 모드(기본 ON) — 뷰어가 생성되면 즉시 별도 OS 창으로 띄운다(도킹/임베드 미사용, 불안정 제거).
+            //    빌트인 iframe은 _lvOpenWindow가 about:blank로 비우고 통신 허브로만 쓴다. 롤백: window.__VIEWER_WIN_ONLY=false.
+            if(window.__VIEWER_WIN_ONLY!==false){ try{ setTimeout(()=>{ try{ _lvOpenWindow(); }catch(_){} }, 0); }catch(_){} }
             // 🖱 [드래그앤드롭] 메인페이지 파일카드(__sfDragFileRef) 또는 OS 파일을 뷰어에 떨궈 바로 열람.
             //   ⚠️ iframe이 드롭을 가로채므로, 드래그 중에만 나타나는 드롭 오버레이 레이어로 받는다(자동 숨김 타이머).
             (function(){
@@ -8305,10 +8305,10 @@
                 const parts=String(f.rpath).split('/'); const fname=parts.pop(); const pathArr=parts; const low=String(fname||'').toLowerCase();
                 // 🖥 [뷰어 독] 독 모드 + 살아있는 임베드 뷰어 → 파일 카드 열기 = 하단 뷰어로 바로 로드(로컬·뷰어지원 형식).
                 //    그 외(문서/클라우드 전용 등)는 기존 열람 흐름으로 폴백.
-                if(window.__rcViewerDock && window.__rcLV && window.__rcLV.ov && document.body.contains(window.__rcLV.ov) && !window.__rcLV.ov.__lvDead){
+                if((window.__rcViewerDock || (window.__rcLV && window.__rcLV.ov && window.__rcLV.ov.__lvWin && !window.__rcLV.ov.__lvWin.closed)) && window.__rcLV && window.__rcLV.ov && document.body.contains(window.__rcLV.ov) && !window.__rcLV.ov.__lvDead){
                     if(/\.(dcm|ply|stl|obj|glb|gltf|png|jpe?g|gif|webp|bmp|svg)$/.test(low)){
                         let _okL=false; try{ if(f.rootId && window.RCFolder && window.RCFolder.setActiveRoot) await window.RCFolder.setActiveRoot(f.rootId); if(window.RCFolder && window.RCFolder.getFileAtRoot){ const _ff=await window.RCFolder.getFileAtRoot(f.rootId, pathArr, fname); _okL=!!_ff; } }catch(_){}
-                        if(_okL){ try{ window.__rcLV.show(); }catch(_){} try{ if(window.__rcFitViewer) window.__rcFitViewer(); }catch(_){} try{ await window.__rcLV.loadPath(pathArr, fname, null); }catch(_){} return; }
+                        if(_okL){ try{ window.__rcLV.show(); }catch(_){} try{ await window.__rcLV.loadPath(pathArr, fname, null); }catch(_){} return; }
                     }
                 }
                 // 🖥 내 PC 우선: 로컬 루트가 이 기기에 연결돼 있으면 로컬 원본으로 미리보기(빠름·egress 無). 로컬에 없을 때만 ☁ 클라우드 폴백.
@@ -8902,7 +8902,7 @@
                 const _mPreview=async(el)=>{ const o=_mParts(el); const low=String(o.fn||'').toLowerCase();
                     if(el.getAttribute('data-cloud')==='1'){ try{ const rp=el.getAttribute('data-cloudrp')||el.getAttribute('data-rpath'); if(window._sfOpenPmsFile){ await window._sfOpenPmsFile({ rootId:el.getAttribute('data-rootid')||'', rpath:rp, fname:o.fn, cloud:true }); return; } if(window._sfOpenCloudFile){ window._sfOpenCloudFile(rp); return; } }catch(_){} }   // ☁ 클라우드 전용 카드 → 클라우드 원본으로 열람(로컬 접근 불가)
                     // 🖥 뷰어 독이 열려 있으면 이미지/DICOM/3D를 뷰어(아래 프레임)로 — 전체화면 라이트박스로 뒷배경(3D)을 덮지 않게
-                    if(window.__rcViewerDock && window.__rcLV && window.__rcLV.ov && document.body.contains(window.__rcLV.ov) && !window.__rcLV.ov.__lvDead && /\.(dcm|ply|stl|obj|glb|gltf|png|jpe?g|gif|webp|bmp|svg)$/.test(low)){
+                    if((window.__rcViewerDock || (window.__rcLV && window.__rcLV.ov && window.__rcLV.ov.__lvWin && !window.__rcLV.ov.__lvWin.closed)) && window.__rcLV && window.__rcLV.ov && document.body.contains(window.__rcLV.ov) && !window.__rcLV.ov.__lvDead && /\.(dcm|ply|stl|obj|glb|gltf|png|jpe?g|gif|webp|bmp|svg)$/.test(low)){
                         try{ if(o.rid && R && R.setActiveRoot) await R.setActiveRoot(o.rid); }catch(_){}
                         try{ window.__rcLV.show(); }catch(_){}
                         try{ await window.__rcLV.loadPath(o.parts, o.fn, null); return; }catch(_){}
