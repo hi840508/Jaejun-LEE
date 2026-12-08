@@ -7310,10 +7310,12 @@
                     try{ const f0=document.getElementById('rc-viewer-fab'); if(f0) f0.remove(); }catch(_){}
                     if(ov.__lvWinPoll) clearInterval(ov.__lvWinPoll);
                     ov.__lvWinPoll=setInterval(()=>{ try{ if(!ov.__lvWin || ov.__lvWin.closed){ clearInterval(ov.__lvWinPoll); ov.__lvWinPoll=null; ov.__lvWin=null;
-                        // ↩️ 새 창 닫힘 → 빌트인 뷰어 복구(iframe 재로드 후 READY 때 현재 상태 재동기) + 이전에 도킹이었으면 도킹 복원
-                        try{ viewerReady=false; ov.__lvReadyReplay=_lvPopReplay; if(fr){ fr.src='/cbct_suite.html?v='+Date.now(); } }catch(_){}
-                        try{ if(ov.__lvWasDocked && !window.__rcViewerDock){ window.__rcViewerDock=true; document.body.classList.add('rc-vdock'); window._rcEnsureDockSplitter&&window._rcEnsureDockSplitter(); window._rcDockStart&&window._rcDockStart(); } }catch(_){}
-                        try{ ov.style.display=''; ov.__lvHidden=false; }catch(_){} try{ _rcFit&&_rcFit(); }catch(_){} showToast('뷰어 창을 닫아 메인 화면으로 복귀했습니다.'); } }catch(_){} }, 800);
+                        // 🪟 [별도 창 전용] 창을 닫으면 '그냥 끔' — 도킹/빌트인 복원 안 함. iframe blank 유지 + 오버레이 숨김 + 도킹상태 해제.
+                        try{ viewerReady=false; if(fr){ fr.src='about:blank'; } }catch(_){}
+                        try{ ov.style.display='none'; ov.style.pointerEvents='none'; ov.__lvHidden=true; }catch(_){}
+                        try{ if(window.__rcViewerDock){ window.__rcViewerDock=false; document.body.classList.remove('rc-vdock'); window._rcDockStop&&window._rcDockStop(); const t=document.getElementById('rc-dock-splitter'); if(t) t.style.display='none'; } }catch(_){}
+                        try{ const f0=document.getElementById('rc-viewer-fab'); if(f0) f0.remove(); }catch(_){}
+                    } }catch(_){} }, 800);
                     showToast('🪟 뷰어를 새 창으로 열었습니다. 다른 모니터로 자유롭게 옮기세요.');
                 }catch(e){ showToast('새 창 열기 실패: '+((e&&e.message)||e)); }
             }
@@ -9296,7 +9298,10 @@
             window._sfMainRootId = async function(){ try{ const R=window.RCFolder; const rs=(R&&R.listRoots)?await R.listRoots():[]; if(!rs||!rs.length) return ''; let s=''; try{ s=localStorage.getItem('rc_main_root')||''; }catch(_){} if(s && rs.some(r=>String(r.id)===String(s))) return s; const m=rs.find(r=>r.main); if(m) return m.id; return rs[0].id; }catch(_){ return ''; } };
             window._sfMainRootInfo = async function(){ try{ const R=window.RCFolder; const rs=(R&&R.listRoots)?await R.listRoots():[]; const id=await window._sfMainRootId(); return (rs||[]).find(r=>String(r.id)===String(id))||null; }catch(_){ return null; } };
             // 📤 파일 카드 → OS 탐색기로 네이티브 드래그 내보내기(앱 전용, 로컬 파일만). 성공 시 true.
-            window._sfStartNativeDrag = function(descs, e){ try{ if(!(window.rayApp&&window.rayApp.fs&&window.rayApp.fs.startDrag)) return false; const items=[]; for(const d of (descs||[])){ if(!d||d.cloud||!d.rootId) continue; let rel=String(d.rpath||''); if(!rel) continue; if(/\.dcm$/i.test(rel) && Number(d.series)>1){ rel=rel.split('/').slice(0,-1).join('/'); } items.push({rootId:d.rootId, relPath:rel}); } if(!items.length) return false;
+            window._sfStartNativeDrag = function(descs, e){ try{
+                // 🪟 별도 뷰어 창이 열려 있으면 네이티브 OS 드래그(+preventDefault)를 건너뛴다 → HTML5 dragend 좌표 드롭이 그 창으로 로드(CT 시리즈 포함).
+                try{ var _lw=window.__rcLV&&window.__rcLV.ov&&window.__rcLV.ov.__lvWin; if(_lw && !_lw.closed) return false; }catch(_){}
+                if(!(window.rayApp&&window.rayApp.fs&&window.rayApp.fs.startDrag)) return false; const items=[]; for(const d of (descs||[])){ if(!d||d.cloud||!d.rootId) continue; let rel=String(d.rpath||''); if(!rel) continue; if(/\.dcm$/i.test(rel) && Number(d.series)>1){ rel=rel.split('/').slice(0,-1).join('/'); } items.push({rootId:d.rootId, relPath:rel}); } if(!items.length) return false;
                 let icon=null; try{ const t=e&&e.target; const card=(t&&t.closest)?t.closest('._sr-file,._pt-file,.rc-gf,.rc-serf,.rc-clview,.rc-gfd'):null; const im=card&&card.querySelector('img'); if(im&&im.src&&String(im.src).slice(0,5)==='data:') icon=im.src; }catch(_){}
                 window.rayApp.fs.startDrag(items, icon); try{ if(e) e.preventDefault(); }catch(_){} return true; }catch(_){ return false; } };
             // 📥 OS 파일 드롭 → 주 폴더에 저장(등록). 드래그로 추가되는 파일은 항상 주 폴더 경로로.
