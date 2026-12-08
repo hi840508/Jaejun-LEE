@@ -8923,21 +8923,60 @@
                         _body='<div class="_sr-fn" style="font-size:11.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;">'+ESC(label)+'</div>'
                             +'<div class="_sr-sub" style="font-size:10px;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;">'+(_cdate?ESC(_cdate):'&nbsp;')+'</div>';
                     }
-                    return '<div class="_sr-file" draggable="true" data-rootid="'+ESC(it.rootId)+'" data-rpath="'+ESC(rpath)+'" data-cloud="'+(_cld&&!_loc?'1':'')+'" data-cloudrp="'+ESC(it.cloudRpath||'')+'" data-mime="'+ESC(it.mime||'')+'" data-size="'+(Number(it.size)||0)+'" data-type="'+ESC(isSeries?'dicom':(function(){ try{ return _sfType(it.mime,nm); }catch(_){ return 'other'; } })())+'" data-mtime="'+(Number(it.mtime)||0)+'" data-fname="'+ESC(nm)+'" title="'+ESC(sub+'/'+nm)+'" style="position:relative;overflow:hidden;background:#fff;border:1px solid #d4dde8;border-radius:14px;cursor:pointer;display:flex;flex-direction:column;'+_op+'box-shadow:0 1px 2px rgba(16,34,54,.05),0 5px 16px rgba(16,34,54,.08);">'
+                    return '<div class="_sr-file" draggable="true" data-rootid="'+ESC(it.rootId)+'" data-rpath="'+ESC(rpath)+'" data-cloud="'+(_cld&&!_loc?'1':'')+'" data-cloudrp="'+ESC(it.cloudRpath||'')+'" data-mime="'+ESC(it.mime||'')+'" data-size="'+(Number(it.size)||0)+'" data-type="'+ESC(isSeries?'dicom':(function(){ try{ return _sfType(it.mime,nm); }catch(_){ return 'other'; } })())+'" data-mtime="'+(Number(it.mtime)||0)+'" data-fname="'+ESC(nm)+'" data-mchip="'+ESC(it.__mchip||'Others')+'" title="'+ESC(sub+'/'+nm)+'" style="position:relative;overflow:hidden;background:#fff;border:1px solid #d4dde8;border-radius:14px;cursor:pointer;display:flex;flex-direction:column;'+_op+'box-shadow:0 1px 2px rgba(16,34,54,.05),0 5px 16px rgba(16,34,54,.08);">'
                         +'<div class="_pt-thumb" style="position:relative;width:100%;padding-top:100%;background:#eef4f8;">'+(isSeries?('<span style="position:absolute;top:7px;left:32px;z-index:3;font-size:9px;font-weight:800;color:#fff;background:#0d9488;border-radius:5px;padding:1px 6px;">'+it.series+'컷</span>'):'')+'<div class="_pt-ic" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;">'+(typeof _sfFileTile==='function'?_sfFileTile(nm):'')+'</div>'
                         +'<div class="_sr-chk" style="position:absolute;top:7px;left:7px;width:20px;height:20px;border-radius:6px;border:2px solid #fff;background:rgba(17,24,39,.3);color:#fff;font-weight:900;font-size:13px;line-height:1;display:flex;align-items:center;justify-content:center;z-index:6;cursor:pointer;box-shadow:0 0 0 1px rgba(17,24,39,.18);"></div>'
                         +'<button class="_sr-menu" title="더보기" style="position:absolute;bottom:6px;right:6px;width:26px;height:26px;padding:0;border:none;border-radius:50%;background:rgba(255,255,255,.92);color:#374151;font-size:15px;font-weight:800;cursor:pointer;z-index:5;box-shadow:0 1px 3px rgba(0,0,0,.18);display:flex;align-items:center;justify-content:center;">'+((typeof _SFIC!=='undefined'&&_SFIC.dots)?_SFIC.dots:'⋯')+'</button>'+_cldBadge+'</div>'
                         +'<div class="_sr-cap">'+_body+'</div>'
                         +'</div>'; };
                 const secStyle='display:grid;grid-template-columns:repeat(auto-fill,minmax('+zoom+'px,1fr));gap:12px;';
-                let body='';
-                if(useDate){ const groups=[]; const gmap={}; all.forEach(it=>{ const k=_key(it.mtime); if(!gmap[k]){ gmap[k]={label:_tsLabel(it.mtime),items:[]}; groups.push(gmap[k]); } gmap[k].items.push(it); });
-                    body=groups.map(g=>'<div class="_sf-sec"><div class="_sf-sechead-plain" style="font-weight:800;font-size:14px;color:#334155;padding:14px 2px 8px;">'+ESC(g.label)+'</div><div class="_sf-secgrid" style="'+secStyle+'">'+g.items.map(card).join('')+'</div></div>').join('');
-                } else { body='<div class="_sf-secgrid" style="'+secStyle+'">'+all.map(card).join('')+'</div>'; }
+                // 🏷 [디자인 통일: 환자뷰와 동일] 모달리티 칩(All/CT/Pano/IOX/IOS/Face/Others) + 검사일 그룹 헤더(라벨·개수·모달리티 요약)
+                const _mlMod=(it)=>{ const nm=String(it.fname||'').toLowerCase(); const pp=String((it.pathArr||[]).join('/')).toLowerCase(); const m=String(it.modality||'').toLowerCase(); const hay=' '+m+' '+pp+' '+nm+' ';
+                    if(/\.(ply|stl|obj|glb|gltf)$/.test(nm)||/[^a-z]ios[^a-z]/.test(hay)||hay.indexOf('scan')>=0) return 'IOS';
+                    if((Number(it.series)||0)>1||/[^a-z]ct[^a-z]/.test(hay)||hay.indexOf('시리즈')>=0) return 'CT';
+                    if(hay.indexOf('pano')>=0||/[^a-z]px[^a-z]/.test(hay)) return 'Pano';
+                    if(hay.indexOf('ceph')>=0) return 'Others';
+                    if(hay.indexOf('face')>=0||hay.indexOf('얼굴')>=0) return 'Face';
+                    if(hay.indexOf('periapical')>=0||hay.indexOf('peri')>=0||hay.indexOf('intraoral')>=0||hay.indexOf('iox')>=0) return 'IOX';
+                    return 'Others'; };
+                all.forEach(it=>{ try{ it.__mchip=_mlMod(it); }catch(_){ it.__mchip='Others'; } });
+                const _mlCHIPS=['All','CT','Pano','IOX','IOS','Face','Others'];
+                const _present=new Set(); all.forEach(it=>_present.add(it.__mchip));
+                const _curChip=window.__mlChip||'All';
+                const _icBtn='flex:none;width:30px;height:30px;border-radius:8px;border:1px solid #d7dee9;background:#fff;color:#475569;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;font-size:16px;font-weight:800;line-height:1;';
+                const _sortOld=(flt.sort==='old');
+                const chipbar='<div id="_ml-chipbar" style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding:2px 2px 12px;">'
+                    + _mlCHIPS.filter(c=>c==='All'||_present.has(c)).map(c=>{ const on=(_curChip===c); return '<button class="_ml-chip" data-chip="'+c+'" style="flex:none;border:1px solid '+(on?'#c4e000':'#d7dee9')+';background:'+(on?'#c4e000':'#fff')+';color:'+(on?'#0b0d10':'#475569')+';font-size:12px;font-weight:800;border-radius:999px;padding:5px 13px;cursor:pointer;line-height:1.1;">'+c+'</button>'; }).join('')
+                    + '<div style="flex:1;min-width:8px;"></div>'
+                    + '<button id="_ml-zout" title="축소" style="'+_icBtn+'">−</button>'
+                    + '<button id="_ml-zin" title="확대" style="'+_icBtn+'">＋</button>'
+                    + '<button id="_ml-sort" title="정렬" style="flex:none;border:none;background:transparent;color:#475569;font-size:12px;font-weight:700;cursor:pointer;padding:5px 8px;white-space:nowrap;">'+(_sortOld?'Old to new':'New to old')+' ▾</button>'
+                    + '</div>';
+                const _mlSummary=(arr)=>{ const s=[]; _mlCHIPS.forEach(c=>{ if(c!=='All' && arr.some(it=>it.__mchip===c)) s.push(c); }); return s.join(' · '); };
+                // 📅 검사일(파일 mtime)별 그룹 — all은 이미 정렬됨(최신/오래된순) → gorder가 그 순서를 유지
+                const gmap={}; const gorder=[]; all.forEach(it=>{ const k=_key(it.mtime); if(!gmap[k]){ gmap[k]={label:_tsLabel(it.mtime), items:[]}; gorder.push(k); } gmap[k].items.push(it); });
+                const secs=gorder.map(k=>{ const g=gmap[k];
+                    return '<div class="_ml-sec" data-datekey="'+ESC(k)+'">'
+                        +'<div class="_ml-sechd" style="display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin:4px 2px 10px;">'
+                          +'<span style="font-size:14px;font-weight:800;color:#0f2f52;">'+ESC(g.label)+' <span style="color:#64748b;font-weight:700;">('+g.items.length+')</span></span>'
+                          +'<span class="_ml-secsum" style="font-size:11px;color:#7f8a98;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:55%;text-align:right;">'+ESC(_mlSummary(g.items))+'</span>'
+                        +'</div>'
+                        +'<div class="_sf-secgrid" style="'+secStyle+'">'+g.items.map(card).join('')+'</div>'
+                    +'</div>';
+                }).join('');
+                const body=chipbar+secs;
                 const _finalHtml=bar+(all.length>=3000*Math.max(1,connRoots.length)?'<div style="font-size:12px;color:#94a3b8;margin:0 2px 8px;">일부 항목이 생략되었습니다.</div>':'')+body;
                 grid.innerHTML=_finalHtml;
                 try{ window.__sfRenderHtmlCache={ key:_wkey, at:Date.now(), html:_finalHtml }; }catch(_){}   // ⚡ 다음 재진입 즉시표시용 캐시
                 wireBar();
+                // 🏷 [디자인 통일: 환자뷰와 동일] 일반 유형/기간 필터줄은 숨기고 모달리티 칩으로 일원화
+                try{ const _fr=ov.querySelector('#_sf-filterrow'); if(_fr) _fr.style.display='none'; }catch(_){}
+                const _mlApplyChip=()=>{ const cur=window.__mlChip||'All';
+                    grid.querySelectorAll('._ml-sec').forEach(sec=>{ let vis=0; sec.querySelectorAll('._sr-file').forEach(el=>{ const mc=el.getAttribute('data-mchip')||'Others'; const show=(cur==='All'||mc===cur); el.style.display=show?'':'none'; if(show) vis++; }); sec.style.display=vis?'':'none'; });
+                    grid.querySelectorAll('._ml-chip').forEach(b=>{ const on=(b.getAttribute('data-chip')===cur); b.style.background=on?'#c4e000':'#fff'; b.style.color=on?'#0b0d10':'#475569'; b.style.borderColor=on?'#c4e000':'#d7dee9'; }); };
+                grid.querySelectorAll('._ml-chip').forEach(b=>b.addEventListener('click',()=>{ window.__mlChip=b.getAttribute('data-chip'); _mlApplyChip(); }));
+                { const sb=grid.querySelector('#_ml-sort'); if(sb) sb.addEventListener('click',()=>{ flt.sort=(flt.sort==='old'?'date':'old'); _sfRenderMergedLocal(ov); }); }
+                { const zo=grid.querySelector('#_ml-zout'), zi=grid.querySelector('#_ml-zin'); const _z=(d)=>{ try{ flt.zoom=Math.max(96,Math.min(260,(flt.zoom||150)+d)); }catch(_){} _sfRenderMergedLocal(ov); }; if(zo) zo.addEventListener('click',()=>_z(-24)); if(zi) zi.addEventListener('click',()=>_z(24)); }
                 // (환자 정보는 카드 푸터에 동기 표시 — 깜빡이던 오버레이 뱃지 제거)
                 // 📎 폴더뷰와 '동일 동작'으로 통일(루트-인식): 클릭=선택 · 더블클릭=미리보기 · ⋯=메뉴 · 드래그=첨부
                 const _mSel=new Map();
@@ -9007,8 +9046,8 @@
                 { const sc=ov.querySelector('#_sf-selclear'); if(sc) sc.onclick=()=>{ _mSel.clear(); try{ ov.__mlSelKeys=new Set(); }catch(_){} grid.querySelectorAll('._sr-file').forEach(el=>{ el.style.outline=''; const c=el.querySelector('._sr-chk'); if(c){ c.style.background='rgba(17,24,39,.3)'; c.textContent=''; } }); _mBar(); }; }
                 // ⌨ Delete 키 삭제 지원(구글드라이브식) — 선택계가 _mSel이므로 오버라이드로 라우팅
                 window.__sfActOverride={ delete: async()=>{ if(!_mSel.size) return; const _cards=_mSelCards(); await window._sfDeleteDescsUI([..._mSel.values()], {}, ()=>{ _mAfterDelete(_cards); }); } };
-                // 🔎 렌더 직후 현재 칩(유형/기간/검색) 상태를 제자리 반영
-                try{ if(window.__sfApplyFilter) window.__sfApplyFilter(); }catch(_){}
+                // 🔎 [디자인 통일] 렌더 직후 모달리티 칩 상태를 제자리 반영(일반 유형/기간 필터 대신 — 환자뷰와 동일)
+                try{ _mlApplyChip(); }catch(_){}
                 // 🖼 썸네일 지연 로드(루트별 getFileAtRoot → getThumb/dicomImage)
                 (async()=>{ if(!R||!R.getFileAtRoot||!R.getThumb) return; try{ if(R.csReady) await R.csReady(); }catch(_){}
                     const cards=[].slice.call(grid.querySelectorAll('._sr-file')); let i=0; const CONC=3;
