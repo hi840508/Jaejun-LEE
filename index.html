@@ -6715,14 +6715,31 @@
         //    진입 = 환자 카드의 '뷰어' 버튼. 파일검색(그리드)을 그 환자로 열고, 하단에 실시간 뷰어를 임베드한다.
         window._sbOpenPatientViewer = function(key){
             try{
-                // 🪟 도킹 제거 — 환자 파일카드는 메인 영역에 띄우고, 뷰어는 '별도 OS 창'으로만 연다(불안정한 하단 도킹 폐지).
-                // 1) 해당 환자로 파일검색 그리드 열기(선택 + 렌더) → 파일 카드를 별도 뷰어 창으로 드래그해 연다.
+                // 🪟 [뷰어 표시 방식] 별도 OS 창(window.open)이 이 Electron 환경에서 열리지 않고 임베드로 폴백되며
+                //    파일카드를 덮어버려 '드래그할 카드'가 사라지는 문제가 있었다. → '임베드 도킹'(위=파일카드 / 아래=뷰어)으로
+                //    통일해, 파일카드가 항상 보이고 카드를 아래 뷰어 영역으로 끌어다 놓으면(드롭존) 열리게 한다. (별도 창은 타이틀바 ⬀ 버튼으로 수동)
+                try{ window.__VIEWER_WIN_ONLY = false; }catch(_){}
+                // 1) 해당 환자로 파일검색 그리드 열기(선택 + 렌더)
                 try{ window._sbOpenPatient(key); }catch(_){}
-                // 2) 싱글톤 뷰어를 별도 창으로 (살아있으면 포커스, 없으면 생성 시 자동 팝). show()=별도창(기본 ON).
-                try{
-                    if(window.__rcLV && window.__rcLV.ov && document.body.contains(window.__rcLV.ov) && !window.__rcLV.ov.__lvDead){ window.__rcLV.show(); }
-                    else if(window.rcOpenInLiveViewer){ window.rcOpenInLiveViewer([], null); }
-                }catch(_){}
+                // 2) 그리드(#_sf-grid)가 뜨면 → 도킹 ON(그리드 높이 고정) + 뷰어를 그 아래에 임베드 표시(최대화 해제).
+                let _tries=0;
+                const _go=()=>{
+                    _tries++;
+                    const grid=document.querySelector('#rc-folder-page #_sf-grid');
+                    if(grid){
+                        if(!window.__rcViewerDock){ window.__rcViewerDock=true; document.body.classList.add('rc-vdock'); try{ window._rcEnsureDockSplitter&&window._rcEnsureDockSplitter(); }catch(_){} try{ window._rcDockStart&&window._rcDockStart(); }catch(_){} }
+                        const _cur=parseInt(document.documentElement.style.getPropertyValue('--rc-dock-grid-h')||'0',10)||0;
+                        if(_cur<=40) document.documentElement.style.setProperty('--rc-dock-grid-h','320px');   // 카드가 보이는 높이
+                        try{
+                            if(window.__rcLV && window.__rcLV.ov && document.body.contains(window.__rcLV.ov) && !window.__rcLV.ov.__lvDead){ try{ window.__rcLV.ov.__lvMaxed=false; window.__rcLV.ov.__lvFloat=false; }catch(_){} window.__rcLV.show(); }
+                            else if(window.rcOpenInLiveViewer){ window.rcOpenInLiveViewer([], null); }
+                        }catch(_){}
+                        try{ if(window.__rcFitViewer){ window.__rcFitViewer(); setTimeout(window.__rcFitViewer,160); setTimeout(window.__rcFitViewer,440); } }catch(_){}
+                        return;
+                    }
+                    if(_tries<40) setTimeout(_go, 50);   // 패널(그리드) 생성 대기 — 최대 2초
+                };
+                _go();
             }catch(e){ showToast('뷰어를 열 수 없습니다.'); }
         };
         // 🧲 독 모드 ON 동안 하단 뷰어 위치를 주기적으로 재보정(그리드 접힘/환자전환/셀렉트바 등장에 대응). 값이 바뀔 때만 적용.
