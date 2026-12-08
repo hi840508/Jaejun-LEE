@@ -7063,7 +7063,7 @@
                 return '<div class="_sbpt" data-key="'+E(p.patientKey)+'" style="display:flex;align-items:center;gap:9px;padding:9px 10px;border:1px solid #e6edf4;border-radius:11px;background:#fff;cursor:pointer;transition:background .12s,border-color .12s;">'
                     +'<div style="flex:none;width:34px;height:34px;border-radius:50%;background:'+bg+';color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:14px;">'+E(ini)+'</div>'
                     +'<div style="flex:1;min-width:0;"><div style="font-weight:800;font-size:13px;color:#e8edf5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">'+E(p.name||'(이름없음)')+(meta?(' <span style="font-size:10px;color:#9fb0c7;font-weight:600;">('+E(meta)+')</span>'):'')+'</div><div style="font-size:10.5px;color:#8ea2bd;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">'+(p.patientId?('ID '+E(p.patientId)):'')+'</div></div>'
-                    +'<button class="_sbpt-view" title="이 환자 뷰어로 열기 · (수정·삭제는 우클릭/길게눌러)" style="display:none;flex:none;align-items:center;gap:5px;border:none;background:#c4e000;color:#000;border-radius:8px;height:28px;padding:0 10px;cursor:pointer;line-height:1;font-size:11.5px;font-weight:800;white-space:nowrap;box-shadow:0 2px 7px rgba(196,224,0,.3);"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"></rect><path d="M8 21h8M12 17v4"></path></svg>뷰어</button>'
+                    +'<button class="_sbpt-view" title="이 환자 Multi-Viewer로 열기 · (수정·삭제는 우클릭/길게눌러)" style="display:none;flex:none;align-items:center;justify-content:center;border:none;background:#c4e000;color:#000;border-radius:8px;height:30px;width:34px;padding:0;cursor:pointer;line-height:1;box-shadow:0 2px 7px rgba(196,224,0,.3);"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="13" rx="2"></rect><path d="M8 21h8M12 16v5"></path><text x="12" y="12.4" text-anchor="middle" font-size="7.6" font-weight="900" fill="currentColor" stroke="none" font-family="Arial,Helvetica,sans-serif">MV</text></svg></button>'
                     +'</div>'; }).join('');
             list.querySelectorAll('._sbpt').forEach(el=>{ const key=el.getAttribute('data-key');
                 el.addEventListener('click',()=>{ window._sbOpenPatient(key); });
@@ -7285,16 +7285,16 @@
                 bar.addEventListener('pointerdown',(e)=>{ if(!ov.__lvFloat) return; if(e.target.closest('button')) return; try{ bar.style.cursor='grabbing'; }catch(_){} const r=ov.getBoundingClientRect(); drag={dx:e.clientX-r.left, dy:e.clientY-r.top}; document.addEventListener('pointermove',onMove); document.addEventListener('pointerup',onUp); });
                 bar.addEventListener('pointerup',()=>{ try{ bar.style.cursor=ov.__lvFloat?'move':''; }catch(_){} });
             }
-            // ⬇ 최소화 = 떠있는 '아이콘'(메신저 버튼처럼). 클릭하면 도킹되어 다시 뜸.
+            // ⬇ 최소화 = 숨김. (요청) 우측 하단 FAB는 띄우지 않고, '환자 버튼 옆 ▣ 아이콘'으로 다시 연다.
             function _lvMinToIcon(){
                 try{ ov.style.display='none'; ov.__lvHidden=true; }catch(_){}
-                let fab=document.getElementById('rc-viewer-fab');
-                if(!fab){ fab=document.createElement('button'); fab.id='rc-viewer-fab'; fab.title='뷰어 열기(도킹)';
-                    fab.style.cssText='position:fixed;right:22px;bottom:92px;z-index:3959;width:56px;height:56px;border-radius:50%;border:1px solid #2a2f36;background:radial-gradient(circle at 48% 36%,#1b2129,#0c1015);color:#c4e000;box-shadow:0 10px 28px rgba(0,0,0,.5);cursor:pointer;display:flex;align-items:center;justify-content:center;';
-                    fab.innerHTML='<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"></rect><path d="M8 21h8M12 17v4"></path></svg>';
-                    document.body.appendChild(fab);
-                    fab.onclick=()=>{ try{ fab.remove(); }catch(_){} try{ ov.__lvFloat=false; ov.classList.remove('_lv-floated'); ov.style.borderRadius=''; ov.style.boxShadow=''; ov.style.border=''; ov.__lvBox=null; if(!window.__rcViewerDock){ window.__rcViewerDock=true; document.body.classList.add('rc-vdock'); window._rcEnsureDockSplitter&&window._rcEnsureDockSplitter(); window._rcDockStart&&window._rcDockStart(); } }catch(_){} try{ _lvShow(); }catch(_){} try{ _rcFit(); }catch(_){} };
-                } else { fab.style.display='flex'; }
+                // 🧹 과거 FAB가 남아 있으면 제거(우측 하단 아이콘 쓰지 않음)
+                try{ const f0=document.getElementById('rc-viewer-fab'); if(f0) f0.remove(); }catch(_){}
+                // 🧩 도킹 해제 → 그리드 전체높이 복원(흰 공백 방지). 뷰어 상태는 유지(환자 버튼으로 재진입 시 복구).
+                try{ if(window.__rcViewerDock){ window.__rcViewerDock=false; document.body.classList.remove('rc-vdock'); window._rcDockStop&&window._rcDockStop(); const t=document.getElementById('rc-dock-splitter'); if(t) t.style.display='none'; } }catch(_){}
+                // 👤 현재 환자의 '뷰어(▣)' 버튼을 보이게 해 그걸로 다시 열도록 안내
+                try{ window._sbHighlightPatient && window._sbHighlightPatient(); }catch(_){}
+                try{ showToast('뷰어를 숨겼습니다. 환자 옆 ▣ 버튼으로 다시 엽니다.'); }catch(_){}
             }
             // 🪟 [진짜 별도 OS 창] 뷰어를 window.open 으로 띄움(멀티모니터 자유 이동). 통신은 _lvTarget/opener로 라우팅.
             function _lvPopReplay(){ try{ const h=ov.__lvHist||{}; const t=_lvTarget(); if(!t) return; if(h.roots) t.postMessage(h.roots,'*'); if(h.manifest) t.postMessage(h.manifest,'*'); if(h.drawer) t.postMessage({type:'RAYCLOUD_OPEN_DRAWER'},'*'); if(h.load) t.postMessage(h.load,'*'); }catch(_){} }
@@ -7309,11 +7309,16 @@
                     ov.__lvWin=win; viewerReady=false;   // 새 창의 CBCT_READY 대기(그때 큐 전송 + 상태 재동기)
                     ov.__lvReadyReplay=_lvPopReplay;
                     // 🔌 '뷰어는 하나만' — 빌트인 iframe의 WebGL을 즉시 반납(about:blank)해 완전히 끈다. 새 창이 유일한 뷰어.
+                    // 🧩 도킹 해제 → 그리드 전체높이 복원(별도 창일 때 하단에 흰 도킹 영역이 남지 않게). 복귀 위해 이전 도킹상태 기억.
+                    ov.__lvWasDocked = !!window.__rcViewerDock;
                     try{ ov.style.display='none'; ov.__lvHidden=true; if(fr){ fr.src='about:blank'; } }catch(_){}
+                    try{ if(window.__rcViewerDock){ window.__rcViewerDock=false; document.body.classList.remove('rc-vdock'); window._rcDockStop&&window._rcDockStop(); const t=document.getElementById('rc-dock-splitter'); if(t) t.style.display='none'; } }catch(_){}
+                    try{ const f0=document.getElementById('rc-viewer-fab'); if(f0) f0.remove(); }catch(_){}
                     if(ov.__lvWinPoll) clearInterval(ov.__lvWinPoll);
                     ov.__lvWinPoll=setInterval(()=>{ try{ if(!ov.__lvWin || ov.__lvWin.closed){ clearInterval(ov.__lvWinPoll); ov.__lvWinPoll=null; ov.__lvWin=null;
-                        // ↩️ 새 창 닫힘 → 빌트인 뷰어 복구(iframe 재로드 후 READY 때 현재 상태 재동기)
+                        // ↩️ 새 창 닫힘 → 빌트인 뷰어 복구(iframe 재로드 후 READY 때 현재 상태 재동기) + 이전에 도킹이었으면 도킹 복원
                         try{ viewerReady=false; ov.__lvReadyReplay=_lvPopReplay; if(fr){ fr.src='/cbct_suite.html?v='+Date.now(); } }catch(_){}
+                        try{ if(ov.__lvWasDocked && !window.__rcViewerDock){ window.__rcViewerDock=true; document.body.classList.add('rc-vdock'); window._rcEnsureDockSplitter&&window._rcEnsureDockSplitter(); window._rcDockStart&&window._rcDockStart(); } }catch(_){}
                         try{ ov.style.display=''; ov.__lvHidden=false; }catch(_){} try{ _rcFit&&_rcFit(); }catch(_){} showToast('뷰어 창을 닫아 메인 화면으로 복귀했습니다.'); } }catch(_){} }, 800);
                     showToast('🪟 뷰어를 새 창으로 열었습니다. 다른 모니터로 자유롭게 옮기세요.');
                 }catch(e){ showToast('새 창 열기 실패: '+((e&&e.message)||e)); }
