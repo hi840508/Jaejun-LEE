@@ -7417,6 +7417,9 @@
             // 🪟 별도 창 전용 모드(기본 ON) — 뷰어가 생성되면 즉시 별도 OS 창으로 띄운다(도킹/임베드 미사용, 불안정 제거).
             //    빌트인 iframe은 _lvOpenWindow가 about:blank로 비우고 통신 허브로만 쓴다. 롤백: window.__VIEWER_WIN_ONLY=false.
             if(window.__VIEWER_WIN_ONLY!==false){ try{ setTimeout(()=>{ try{ _lvOpenWindow(); }catch(_){} }, 0); }catch(_){} }
+            // 🐞 [임시 진단] 드래그 이벤트 흐름을 화면에 표시(스크린샷으로 원인 파악용). window.__RC_DRAGDBG=false로 끔.
+            try{ if(window.__RC_DRAGDBG===undefined) window.__RC_DRAGDBG=true; }catch(_){}
+            window._rcDragDbg = function(msg){ try{ if(!window.__RC_DRAGDBG) return; var el=document.getElementById('_rc-dragdbg'); if(!el){ el=document.createElement('div'); el.id='_rc-dragdbg'; el.style.cssText='position:fixed;left:8px;top:48px;z-index:2147483647;max-width:48vw;max-height:70vh;overflow:auto;background:rgba(0,0,0,.85);color:#8dff8d;font:600 11px/1.4 monospace;padding:8px 10px;border-radius:8px;white-space:pre-wrap;pointer-events:none;border:1px solid #2e7d32;'; (document.body||document.documentElement).appendChild(el); } var t=new Date().toISOString().slice(17,23); el.textContent=(t+' '+msg+'\n'+el.textContent).slice(0,1800); clearTimeout(window.__rcDragDbgT); window.__rcDragDbgT=setTimeout(function(){ try{ el.remove(); }catch(_){} }, 15000); }catch(_){} };
             // 🖱 [드래그앤드롭] 메인페이지 파일카드(__sfDragFileRef) 또는 OS 파일을 뷰어에 떨궈 바로 열람.
             //   ⚠️ iframe이 드롭을 가로채므로, 드래그 중에만 나타나는 드롭 오버레이 레이어로 받는다(자동 숨김 타이머).
             (function(){
@@ -7433,7 +7436,7 @@
                 const _onWinOver=(e)=>{ try{ if(ov.__lvHidden||ov.style.display==='none') return; if(!_loadable(e)) return; dz.style.display='flex'; _dzFrameOff(); if(_hideT) clearTimeout(_hideT); _hideT=setTimeout(()=>{ dz.style.display='none'; _dzFrameOn(); }, 900); }catch(_){} };
                 window.addEventListener('dragover', _onWinOver, true);
                 // 🖱 메인페이지 파일카드 드래그 '시작' 즉시 드롭존 표시 → 뷰어 '전체 영역'이 드롭 타깃(점선 상자 조준 불필요). 드롭/종료 시 숨김.
-                window.addEventListener('dragstart',()=>{ setTimeout(()=>{ try{ if((window.__sfDragFileRef&&window.__sfDragFileRef.length) && !(ov.__lvHidden||ov.style.display==='none')){ dz.style.display='flex'; _dzFrameOff(); } }catch(_){} },0); }, true);
+                window.addEventListener('dragstart',()=>{ try{ window.__rcDzOverLogged=0; }catch(_){} setTimeout(()=>{ try{ var hasRef=(window.__sfDragFileRef&&window.__sfDragFileRef.length); var ovVis=!(ov.__lvHidden||ov.style.display==='none'); window._rcDragDbg&&window._rcDragDbg('dragstart: ref='+(hasRef?window.__sfDragFileRef.length:0)+' ovVisible='+ovVis+' dock='+!!window.__rcViewerDock); if(hasRef && ovVis){ dz.style.display='flex'; _dzFrameOff(); } }catch(_){} },0); }, true);
                 // 드래그 중 마지막 좌표 추적 — 화면좌표(별도 창 판정용) + 클라이언트좌표(임베드 뷰어 영역 판정용). dragend에서 0으로 오는 브라우저 대비.
                 let _lastDragScreen=null, _lastDragClient=null;
                 window.addEventListener('drag', (e)=>{ try{ if(e.screenX||e.screenY) _lastDragScreen={x:e.screenX, y:e.screenY}; if(e.clientX||e.clientY) _lastDragClient={x:e.clientX, y:e.clientY}; }catch(_){} }, true);
@@ -7459,22 +7462,24 @@
                         const w2=ov.__lvWin; const sepWin=!!(w2 && !w2.closed);
                         const embVisible=!sepWin && ov && document.body.contains(ov) && !ov.__lvDead && ov.style.display!=='none' && !ov.__lvHidden;
                         const _recent=window.__rcDropHandled && (Date.now()-window.__rcDropHandled)<700;   // 드롭존이 이미 처리했으면 중복 로드 방지
+                        try{ window._rcDragDbg&&window._rcDragDbg('dragend: ref='+(refs2?refs2.length:0)+' sepWin='+sepWin+' embVis='+embVisible+' recent='+!!_recent); }catch(_){}
                         if(refs2 && embVisible && !_recent){
                             let cx=(e&&(e.clientX||e.clientY))?e.clientX:(_lastDragClient?_lastDragClient.x:null);
                             let cy=(e&&(e.clientX||e.clientY))?e.clientY:(_lastDragClient?_lastDragClient.y:null);
+                            const r=ov.getBoundingClientRect();
+                            try{ window._rcDragDbg&&window._rcDragDbg('  drop@('+cx+','+cy+') ovRect=['+Math.round(r.left)+','+Math.round(r.top)+' '+Math.round(r.width)+'x'+Math.round(r.height)+']'); }catch(_){}
                             if(cx!=null){
-                                const r=ov.getBoundingClientRect();
                                 if(r.width>0 && cx>=r.left && cx<=r.right && cy>=r.top && cy<=r.bottom){
-                                    try{ window.__rcDropHandled=Date.now(); }catch(_){}
+                                    try{ window.__rcDropHandled=Date.now(); window._rcDragDbg&&window._rcDragDbg('  ✅ 좌표 뷰어내부 → 로드 실행'); }catch(_){}
                                     try{ _lvLoadDescs(refs2); }catch(_){}
                                     try{ var _pk2=window.__rcViewerPatientKey||window.__selectedPatientKey||window.__sfPatientFilter; if(_pk2 && window._sfAssignDraggedToPatient){ var _ds2=refs2.map(function(r){ return {rootId:r.rootId, rpath:r.rpath, rootName:r.rootName||'', fname:r.fname||'', modality:r.modality||'', studyDate:r.studyDate||'', mtime:Number(r.mtime)||0, cloud:r.cloud, mime:r.mime, size:r.size}; }); window._sfAssignDraggedToPatient(_pk2, _ds2, {silent:false}).then(function(n){ try{ if(n && window.__sfPatientFilter===_pk2 && window.__sfRender) window.__sfRender(); }catch(_){} }).catch(function(){}); } }catch(_){}
-                                }
-                            }
+                                } else { try{ window._rcDragDbg&&window._rcDragDbg('  ❌ 좌표가 뷰어 밖 → 로드 안함'); }catch(_){} }
+                            } else { try{ window._rcDragDbg&&window._rcDragDbg('  ❌ 좌표 없음(clientX/Y 0, _lastDragClient 없음)'); }catch(_){} }
                         }
                     }catch(_){}
                 }, true);
-                dz.addEventListener('dragover',(e)=>{ e.preventDefault(); try{ e.dataTransfer.dropEffect='copy'; }catch(_){} if(_hideT){ clearTimeout(_hideT); _hideT=null; } });
-                dz.addEventListener('drop', async(e)=>{ e.preventDefault(); e.stopPropagation(); try{ dz.style.display='none'; }catch(_){} _dzFrameOn(); try{ window.__rcDropHandled=Date.now(); }catch(_){}
+                dz.addEventListener('dragover',(e)=>{ e.preventDefault(); try{ e.dataTransfer.dropEffect='copy'; }catch(_){} if(_hideT){ clearTimeout(_hideT); _hideT=null; } try{ if(!window.__rcDzOverLogged){ window.__rcDzOverLogged=1; window._rcDragDbg&&window._rcDragDbg('dz.dragover OK(드롭존이 받는중)'); } }catch(_){} });
+                dz.addEventListener('drop', async(e)=>{ e.preventDefault(); e.stopPropagation(); try{ dz.style.display='none'; }catch(_){} _dzFrameOn(); try{ window.__rcDropHandled=Date.now(); window._rcDragDbg&&window._rcDragDbg('dz.DROP! (드롭존이 드롭 받음)'); }catch(_){}
                     const refs=(window.__sfDragFileRef&&window.__sfDragFileRef.length)?window.__sfDragFileRef.slice():null;
                     const files=(e.dataTransfer&&e.dataTransfer.files)?Array.prototype.slice.call(e.dataTransfer.files):[];
                     try{ _lvShow(); }catch(_){}
@@ -9451,11 +9456,12 @@
                 try{
                     var _ov=window.__rcLV&&window.__rcLV.ov;
                     var _lw=_ov&&_ov.__lvWin;
-                    if(_lw && !_lw.closed) return false;                                          // 별도 창 열림
-                    if(window.__rcViewerDock) return false;                                       // 임베드 도킹(카드+뷰어)
-                    if(_ov && document.body.contains(_ov) && !_ov.__lvDead && _ov.style.display!=='none' && !_ov.__lvHidden) return false;   // 임베드 뷰어 표시 중
+                    if(_lw && !_lw.closed){ try{ window._rcDragDbg&&window._rcDragDbg('native SKIP (별도창)'); }catch(_){} return false; }
+                    if(window.__rcViewerDock){ try{ window._rcDragDbg&&window._rcDragDbg('native SKIP (도킹)'); }catch(_){} return false; }
+                    if(_ov && document.body.contains(_ov) && !_ov.__lvDead && _ov.style.display!=='none' && !_ov.__lvHidden){ try{ window._rcDragDbg&&window._rcDragDbg('native SKIP (임베드표시)'); }catch(_){} return false; }
                 }catch(_){}
-                if(!(window.rayApp&&window.rayApp.fs&&window.rayApp.fs.startDrag)) return false; const items=[]; for(const d of (descs||[])){ if(!d||d.cloud||!d.rootId) continue; let rel=String(d.rpath||''); if(!rel) continue; if(/\.dcm$/i.test(rel) && Number(d.series)>1){ rel=rel.split('/').slice(0,-1).join('/'); } items.push({rootId:d.rootId, relPath:rel}); } if(!items.length) return false;
+                try{ window._rcDragDbg&&window._rcDragDbg('native START (뷰어 안열림/감지못함) → HTML5 취소됨'); }catch(_){}
+                if(!(window.rayApp&&window.rayApp.fs&&window.rayApp.fs.startDrag)){ try{ window._rcDragDbg&&window._rcDragDbg('native 불가(브라우저) → HTML5 유지'); }catch(_){} return false; } const items=[]; for(const d of (descs||[])){ if(!d||d.cloud||!d.rootId) continue; let rel=String(d.rpath||''); if(!rel) continue; if(/\.dcm$/i.test(rel) && Number(d.series)>1){ rel=rel.split('/').slice(0,-1).join('/'); } items.push({rootId:d.rootId, relPath:rel}); } if(!items.length) return false;
                 let icon=null; try{ const t=e&&e.target; const card=(t&&t.closest)?t.closest('._sr-file,._pt-file,.rc-gf,.rc-serf,.rc-clview,.rc-gfd'):null; const im=card&&card.querySelector('img'); if(im&&im.src&&String(im.src).slice(0,5)==='data:') icon=im.src; }catch(_){}
                 window.rayApp.fs.startDrag(items, icon); try{ if(e) e.preventDefault(); }catch(_){} return true; }catch(_){ return false; } };
             // 📥 OS 파일 드롭 → 주 폴더에 저장(등록). 드래그로 추가되는 파일은 항상 주 폴더 경로로.
