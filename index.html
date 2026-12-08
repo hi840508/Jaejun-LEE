@@ -21373,6 +21373,47 @@ pdfjsScript,
             }catch(_){}
         };
         if(!window.__rcSweepTimer){ window.__rcSweepTimer = setInterval(function(){ window._rcSweepReqCards(); }, 30000); }
+        // 🔗 메시지 내 URL을 클릭 가능한 링크로(이미 HTML 이스케이프된 문자열에만 적용 → XSS 안전). 끝 문장부호 제외.
+        function _rcLinkify(s){
+            try{ return String(s).replace(/(https?:\/\/[^\s<]+)/g, function(u){ var tail=''; var m=u.match(/[)\].,!?]+$/); if(m){ tail=m[0]; u=u.slice(0, -tail.length); } return '<a href="'+u+'" target="_blank" rel="noopener" style="color:#2f80ed;text-decoration:underline;word-break:break-all;">'+u+'</a>'+tail; }); }catch(_){ return s; }
+        }
+        // 🔒 [버전 게이트] 앱이 최신이 아니면 전체 화면을 막고 업데이트를 유도 — auto-updater가 불안정한 환경에서 '항상 최신' 강제.
+        //    안전: ① 앱(window.rayApp.isApp)에서만 ② 현재/최신이 모두 유효 semver일 때만 ③ 현재<최신일 때만 막음. 그 외(네트워크 실패·버전 미상)는 막지 않음(fail open).
+        (function _rcVersionGate(){
+            try{
+                if(!(window.rayApp && window.rayApp.isApp)) return;
+                var cur = String((window.rayApp.version)||'').trim();
+                if(!/^\d+\.\d+/.test(cur)) return;
+                var _cmp=function(a,b){ var pa=a.split('.').map(function(n){return parseInt(n,10)||0;}), pb=b.split('.').map(function(n){return parseInt(n,10)||0;}); for(var i=0;i<Math.max(pa.length,pb.length);i++){ var x=pa[i]||0,y=pb[i]||0; if(x!==y) return x<y?-1:1; } return 0; };
+                var _dl='https://earth.rayaox.com/download/APP_Setup.exe';
+                function _hide(){ var g=document.getElementById('_rc-vergate'); if(g) g.remove(); }
+                function _download(url){ try{ var a=document.createElement('a'); a.href=url; a.download='AlphaK_Setup.exe'; document.body.appendChild(a); a.click(); setTimeout(function(){ try{a.remove();}catch(_){}},100); }catch(_){ try{ window.open(url,'_blank'); }catch(__){} } }
+                function _show(latest, url){
+                    var g=document.getElementById('_rc-vergate');
+                    if(!g){ g=document.createElement('div'); g.id='_rc-vergate'; (document.body||document.documentElement).appendChild(g); }
+                    g.style.cssText='position:fixed;inset:0;z-index:2147483600;background:#0b0d10;color:#e8eef5;display:flex;align-items:center;justify-content:center;padding:24px;font-family:system-ui,-apple-system,sans-serif;';
+                    g.innerHTML='<div style="max-width:420px;text-align:center;">'
+                        +'<div style="font-size:46px;margin-bottom:10px;">⬆️</div>'
+                        +'<div style="font-size:20px;font-weight:900;margin-bottom:8px;color:#fff;">업데이트가 필요합니다</div>'
+                        +'<div style="font-size:14px;line-height:1.7;color:#aab4c0;margin-bottom:6px;">새 버전 <b style="color:#c4e000;">v'+latest+'</b>이 나왔습니다.<br>계속 사용하려면 최신 버전으로 업데이트해 주세요.</div>'
+                        +'<div style="font-size:12px;color:#7f8a98;margin-bottom:20px;">현재 설치됨: v'+cur+'</div>'
+                        +'<button id="_rc-vergate-dl" style="width:100%;background:#c4e000;color:#0b0d10;border:0;padding:14px;border-radius:12px;font-weight:900;font-size:15px;cursor:pointer;">최신 버전 다운로드 · 설치</button>'
+                        +'<div style="font-size:11.5px;color:#7f8a98;margin-top:14px;line-height:1.6;">다운로드된 설치파일(AlphaK_Setup.exe)을 실행하면 업데이트됩니다.<br>설치가 끝나면 이 창은 자동으로 닫힙니다.</div>'
+                        +'<div style="font-size:11px;color:#55606c;margin-top:10px;word-break:break-all;">직접 열기: '+url+'</div>'
+                        +'</div>';
+                    var b=g.querySelector('#_rc-vergate-dl'); if(b) b.onclick=function(){ if(window.rayApp && typeof window.rayApp.installUpdate==='function'){ try{ window.rayApp.installUpdate(); b.textContent='설치 파일 받는 중…'; b.disabled=true; return; }catch(_){} } _download(url); b.textContent='다운로드 시작됨 — 설치파일을 실행하세요'; };
+                }
+                function _check(){
+                    fetch('/api/app/version?v='+Date.now(),{cache:'no-store'}).then(function(r){return r.json();}).then(function(d){
+                        var latest=String((d&&d.version)||'').trim();
+                        if(!/^\d+\.\d+/.test(latest)){ _hide(); return; }
+                        if(_cmp(cur, latest) < 0) _show(latest, (d&&d.url)||_dl); else _hide();
+                    }).catch(function(){});
+                }
+                _check();
+                setInterval(_check, 4*60*1000);
+            }catch(_){}
+        })();
         function appendMainMessage(sender, text, picBase64, dateStr, msgId, createdAt) {
             const chatBody = document.getElementById('main-chat-body');
 
@@ -21394,7 +21435,7 @@ pdfjsScript,
             // 일반 텍스트 메시지인지 (특수 카드가 아닌 경우만 수정/삭제 허용)
             const isPlainText = !/^\[(TRANSFER|VIDEO_INVITE|FILE_ATTACH|LOCKED_FILE|PRIVATE_ASSET|ORDER_|RX_DOC|REMOTE_|ITEM_SALE|SETTLE)/.test(text);
             // 🔐 XSS 차단: 일반 텍스트는 insertAdjacentHTML 전에 HTML 이스케이프(특수 카드는 아래 분기에서 자체 처리)
-            if(isPlainText) displayHtml = _escChatText(text);
+            if(isPlainText) displayHtml = _rcLinkify(_escChatText(text));
 
             if(text.startsWith('[TRANSFER]')) {
                 displayHtml = `<div style="padding:4px;"><div style="font-size:11px; opacity:0.7;">자산 이체</div><div style="font-size:18px; font-weight:900; margin-top:2px;">${Number(text.replace('[TRANSFER]', '')).toLocaleString()}원</div></div>`;
