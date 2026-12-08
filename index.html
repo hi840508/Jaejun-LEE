@@ -7434,9 +7434,9 @@
                 window.addEventListener('dragover', _onWinOver, true);
                 // 🖱 메인페이지 파일카드 드래그 '시작' 즉시 드롭존 표시 → 뷰어 '전체 영역'이 드롭 타깃(점선 상자 조준 불필요). 드롭/종료 시 숨김.
                 window.addEventListener('dragstart',()=>{ setTimeout(()=>{ try{ if((window.__sfDragFileRef&&window.__sfDragFileRef.length) && !(ov.__lvHidden||ov.style.display==='none')){ dz.style.display='flex'; _dzFrameOff(); } }catch(_){} },0); }, true);
-                // 드래그 중 마지막 화면좌표 추적(dragend screenX/Y가 0으로 오는 브라우저 대비 폴백)
-                let _lastDragScreen=null;
-                window.addEventListener('drag', (e)=>{ try{ if(e.screenX||e.screenY) _lastDragScreen={x:e.screenX, y:e.screenY}; }catch(_){} }, true);
+                // 드래그 중 마지막 좌표 추적 — 화면좌표(별도 창 판정용) + 클라이언트좌표(임베드 뷰어 영역 판정용). dragend에서 0으로 오는 브라우저 대비.
+                let _lastDragScreen=null, _lastDragClient=null;
+                window.addEventListener('drag', (e)=>{ try{ if(e.screenX||e.screenY) _lastDragScreen={x:e.screenX, y:e.screenY}; if(e.clientX||e.clientY) _lastDragClient={x:e.clientX, y:e.clientY}; }catch(_){} }, true);
                 window.addEventListener('dragend', (e)=>{ try{ dz.style.display='none'; }catch(_){} _dzFrameOn();
                     // 🪟 [별도 OS 창에도 드래그앤드롭 통일] 네이티브 DnD는 창 경계를 못 넘으므로, 드래그 종료 지점(화면좌표)이 팝업 뷰어 창 영역 안이면 그 창으로 로드.
                     try{
@@ -7452,9 +7452,29 @@
                             }
                         }
                     }catch(_){}
+                    // 🖥 [임베드/도킹 뷰어] 별도 창이 아니면 — 드래그 종료 지점(클라이언트 좌표)이 뷰어 영역(ov) 안이면 그 임베드 뷰어로 로드.
+                    //    ⬅ iframe이 HTML5 drop을 가로채 드롭존이 못 받는 환경에서도 '좌표 기반'이라 확실히 동작(드롭존 실패 폴백).
+                    try{
+                        const refs2=(window.__sfDragFileRef&&window.__sfDragFileRef.length)?window.__sfDragFileRef.slice():null;
+                        const w2=ov.__lvWin; const sepWin=!!(w2 && !w2.closed);
+                        const embVisible=!sepWin && ov && document.body.contains(ov) && !ov.__lvDead && ov.style.display!=='none' && !ov.__lvHidden;
+                        const _recent=window.__rcDropHandled && (Date.now()-window.__rcDropHandled)<700;   // 드롭존이 이미 처리했으면 중복 로드 방지
+                        if(refs2 && embVisible && !_recent){
+                            let cx=(e&&(e.clientX||e.clientY))?e.clientX:(_lastDragClient?_lastDragClient.x:null);
+                            let cy=(e&&(e.clientX||e.clientY))?e.clientY:(_lastDragClient?_lastDragClient.y:null);
+                            if(cx!=null){
+                                const r=ov.getBoundingClientRect();
+                                if(r.width>0 && cx>=r.left && cx<=r.right && cy>=r.top && cy<=r.bottom){
+                                    try{ window.__rcDropHandled=Date.now(); }catch(_){}
+                                    try{ _lvLoadDescs(refs2); }catch(_){}
+                                    try{ var _pk2=window.__rcViewerPatientKey||window.__selectedPatientKey||window.__sfPatientFilter; if(_pk2 && window._sfAssignDraggedToPatient){ var _ds2=refs2.map(function(r){ return {rootId:r.rootId, rpath:r.rpath, rootName:r.rootName||'', fname:r.fname||'', modality:r.modality||'', studyDate:r.studyDate||'', mtime:Number(r.mtime)||0, cloud:r.cloud, mime:r.mime, size:r.size}; }); window._sfAssignDraggedToPatient(_pk2, _ds2, {silent:false}).then(function(n){ try{ if(n && window.__sfPatientFilter===_pk2 && window.__sfRender) window.__sfRender(); }catch(_){} }).catch(function(){}); } }catch(_){}
+                                }
+                            }
+                        }
+                    }catch(_){}
                 }, true);
                 dz.addEventListener('dragover',(e)=>{ e.preventDefault(); try{ e.dataTransfer.dropEffect='copy'; }catch(_){} if(_hideT){ clearTimeout(_hideT); _hideT=null; } });
-                dz.addEventListener('drop', async(e)=>{ e.preventDefault(); e.stopPropagation(); try{ dz.style.display='none'; }catch(_){} _dzFrameOn();
+                dz.addEventListener('drop', async(e)=>{ e.preventDefault(); e.stopPropagation(); try{ dz.style.display='none'; }catch(_){} _dzFrameOn(); try{ window.__rcDropHandled=Date.now(); }catch(_){}
                     const refs=(window.__sfDragFileRef&&window.__sfDragFileRef.length)?window.__sfDragFileRef.slice():null;
                     const files=(e.dataTransfer&&e.dataTransfer.files)?Array.prototype.slice.call(e.dataTransfer.files):[];
                     try{ _lvShow(); }catch(_){}
