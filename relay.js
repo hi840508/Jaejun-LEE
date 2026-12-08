@@ -138,6 +138,41 @@ function _syncAppToR2() {
 }
 setTimeout(_syncAppToR2, 8000);
 
+// 📢 [신규 버전 공지] 앱 새 버전이 올라오면(latest.yml version 변경) 모든 '고객센터' 대화방(이재준과의 DM)에
+//    업데이트 링크+안내 메시지를 자동 전송 + 웹푸시. 자동 재실행이 불안정한 환경 대비 '확실한 수동 안내' 경로.
+//    중복 공지 방지: 마지막 공지 버전을 agent/.app_announced_ver 파일에 기록.
+const _CS_ADMIN = '이재준';   // 고객센터 관리자 계정(room_msg_<user>_이재준)
+const _APP_DL_URL = 'https://earth.rayaox.com/download/APP_Setup.exe';
+function _announcedVerPath() { return path.join(RC_AGENT_DIR, '.app_announced_ver'); }
+function _readLatestYmlVer() { try { const y = fs.readFileSync(path.join(RC_AGENT_DIR, 'latest.yml'), 'utf8'); const m = y.match(/version:\s*['"]?([0-9][0-9.]*)/i); return m ? m[1] : ''; } catch (_) { return ''; } }
+function _announceNewVersionIfNeeded() {
+    try {
+        const ver = _readLatestYmlVer(); if (!ver) return;
+        let prev = ''; try { prev = fs.readFileSync(_announcedVerPath(), 'utf8').trim(); } catch (_) {}
+        if (prev === ver) return;   // 이미 공지한 버전
+        const date = new Date().toISOString();
+        const msg = '📢 Alpha K 새 버전 v' + ver + ' 업데이트 안내\n\n'
+            + '새 버전이 나왔습니다. 아래 링크에서 설치 파일을 받아 실행하시면 최신 버전으로 업데이트됩니다.\n\n'
+            + '⬇️ 다운로드: ' + _APP_DL_URL + '\n\n'
+            + '설치가 끝나면 앱이 자동으로 다시 열립니다. (자동으로 안 열리면 바탕화면의 Alpha K 아이콘으로 다시 열어주세요.)';
+        db.all(`SELECT DISTINCT roomId FROM chats WHERE roomId LIKE 'room_msg_%' AND roomId LIKE '%${_CS_ADMIN}%'`, [], (e, rows) => {
+            if (e) { console.warn('[버전공지] 방 조회 실패', e && e.message); return; }
+            let n = 0;
+            (rows || []).forEach(r => {
+                const roomId = r.roomId; if (!roomId) return;
+                db.run(`INSERT INTO chats (roomId, sender, senderPic, message, date, created_at) VALUES (?, ?, NULL, ?, ?, ?)`, [roomId, _CS_ADMIN, msg, date, date], function () {
+                    try { _emitToRoomUsers(roomId, 'receive_message', { roomId, sender: _CS_ADMIN, senderPic: null, message: msg, id: this.lastID, date }); } catch (_) {}
+                    try { const parts = String(roomId).replace('room_msg_', '').split('_').filter(Boolean); const user = parts.find(x => x !== _CS_ADMIN); if (user) sendPushToUser(user, { title: '📢 Alpha K 새 버전 v' + ver, body: '업데이트가 나왔습니다. 눌러서 다운로드 링크를 확인하세요.', data: { roomId } }); } catch (_) {}
+                });
+                n++;
+            });
+            try { fs.writeFileSync(_announcedVerPath(), ver); } catch (_) {}
+            console.log('[버전공지] v' + ver + ' → 고객센터 ' + n + '개 방에 안내 전송');
+        });
+    } catch (e) { console.warn('_announceNewVersionIfNeeded:', e && e.message); }
+}
+setTimeout(_announceNewVersionIfNeeded, 15000);   // 배포 후 pm2 재시작 시 1회 자동 체크(버전 바뀐 경우에만 공지)
+
 // 🗑 [항목4] R2 리텐션 — 접두사별 보관일 초과분 자동 삭제(용량 무한증가 방지). 앱 파일(app/*)·백업(backup/*)은 별도 관리.
 //   att_(채팅 첨부, 소형) = 90일 / big_(대용량 전송, CT 등) = 30일. 대용량은 임시 중계이므로 더 짧게 회수해 10GB 무료 한도 유지.
 function _r2RetentionSweepPrefix(prefix, days) {
