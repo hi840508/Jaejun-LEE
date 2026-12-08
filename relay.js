@@ -155,19 +155,21 @@ function _announceNewVersionIfNeeded() {
             + '새 버전이 나왔습니다. 아래 링크에서 설치 파일을 받아 실행하시면 최신 버전으로 업데이트됩니다.\n\n'
             + '⬇️ 다운로드: ' + _APP_DL_URL + '\n\n'
             + '설치가 끝나면 앱이 자동으로 다시 열립니다. (자동으로 안 열리면 바탕화면의 Alpha K 아이콘으로 다시 열어주세요.)';
-        db.all(`SELECT DISTINCT roomId FROM chats WHERE roomId LIKE 'room_msg_%' AND roomId LIKE '%${_CS_ADMIN}%'`, [], (e, rows) => {
-            if (e) { console.warn('[버전공지] 방 조회 실패', e && e.message); return; }
+        // 📌 전체 가입자 각자의 '고객센터(이재준)' 대화방에 안내 전송(방이 없으면 메시지 삽입으로 생성). 클라이언트 roomId 규칙과 동일: room_msg_<sorted names>.
+        db.all(`SELECT name FROM users WHERE name IS NOT NULL AND name <> ?`, [_CS_ADMIN], (e, rows) => {
+            if (e) { console.warn('[버전공지] 사용자 조회 실패', e && e.message); return; }
             let n = 0;
-            (rows || []).forEach(r => {
-                const roomId = r.roomId; if (!roomId) return;
+            (rows || []).forEach(u => {
+                const name = u.name; if (!name || name === '__system__') return;
+                const roomId = 'room_msg_' + [name, _CS_ADMIN].sort().join('_');
                 db.run(`INSERT INTO chats (roomId, sender, senderPic, message, date, created_at) VALUES (?, ?, NULL, ?, ?, ?)`, [roomId, _CS_ADMIN, msg, date, date], function () {
                     try { _emitToRoomUsers(roomId, 'receive_message', { roomId, sender: _CS_ADMIN, senderPic: null, message: msg, id: this.lastID, date }); } catch (_) {}
-                    try { const parts = String(roomId).replace('room_msg_', '').split('_').filter(Boolean); const user = parts.find(x => x !== _CS_ADMIN); if (user) sendPushToUser(user, { title: '📢 Alpha K 새 버전 v' + ver, body: '업데이트가 나왔습니다. 눌러서 다운로드 링크를 확인하세요.', data: { roomId } }); } catch (_) {}
+                    try { sendPushToUser(name, { title: '📢 Alpha K 새 버전 v' + ver, body: '업데이트가 나왔습니다. 눌러서 다운로드 링크를 확인하세요.', data: { roomId } }); } catch (_) {}
                 });
                 n++;
             });
             try { fs.writeFileSync(_announcedVerPath(), ver); } catch (_) {}
-            console.log('[버전공지] v' + ver + ' → 고객센터 ' + n + '개 방에 안내 전송');
+            console.log('[버전공지] v' + ver + ' → 사용자 ' + n + '명 고객센터 방에 안내 전송');
         });
     } catch (e) { console.warn('_announceNewVersionIfNeeded:', e && e.message); }
 }
