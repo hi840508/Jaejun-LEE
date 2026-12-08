@@ -9422,8 +9422,16 @@
             window._sfMainRootInfo = async function(){ try{ const R=window.RCFolder; const rs=(R&&R.listRoots)?await R.listRoots():[]; const id=await window._sfMainRootId(); return (rs||[]).find(r=>String(r.id)===String(id))||null; }catch(_){ return null; } };
             // 📤 파일 카드 → OS 탐색기로 네이티브 드래그 내보내기(앱 전용, 로컬 파일만). 성공 시 true.
             window._sfStartNativeDrag = function(descs, e){ try{
-                // 🪟 별도 뷰어 창이 열려 있으면 네이티브 OS 드래그(+preventDefault)를 건너뛴다 → HTML5 dragend 좌표 드롭이 그 창으로 로드(CT 시리즈 포함).
-                try{ var _lw=window.__rcLV&&window.__rcLV.ov&&window.__rcLV.ov.__lvWin; if(_lw && !_lw.closed) return false; }catch(_){}
+                // 🪟 뷰어가 열려 있으면(별도 창·임베드 도킹·임베드 표시 어느 쪽이든) 네이티브 OS 드래그(+preventDefault)를 건너뛴다
+                //    → HTML5 드래그가 그대로 진행돼야 뷰어 드롭존(임베드 drop) 또는 dragend 좌표 드롭(별도 창)으로 로드된다.
+                //    (앱에서 startDrag가 HTML5 drop/dragend를 가로채 '뷰어에 드래그가 안 열리던' 핵심 버그 수정.)
+                try{
+                    var _ov=window.__rcLV&&window.__rcLV.ov;
+                    var _lw=_ov&&_ov.__lvWin;
+                    if(_lw && !_lw.closed) return false;                                          // 별도 창 열림
+                    if(window.__rcViewerDock) return false;                                       // 임베드 도킹(카드+뷰어)
+                    if(_ov && document.body.contains(_ov) && !_ov.__lvDead && _ov.style.display!=='none' && !_ov.__lvHidden) return false;   // 임베드 뷰어 표시 중
+                }catch(_){}
                 if(!(window.rayApp&&window.rayApp.fs&&window.rayApp.fs.startDrag)) return false; const items=[]; for(const d of (descs||[])){ if(!d||d.cloud||!d.rootId) continue; let rel=String(d.rpath||''); if(!rel) continue; if(/\.dcm$/i.test(rel) && Number(d.series)>1){ rel=rel.split('/').slice(0,-1).join('/'); } items.push({rootId:d.rootId, relPath:rel}); } if(!items.length) return false;
                 let icon=null; try{ const t=e&&e.target; const card=(t&&t.closest)?t.closest('._sr-file,._pt-file,.rc-gf,.rc-serf,.rc-clview,.rc-gfd'):null; const im=card&&card.querySelector('img'); if(im&&im.src&&String(im.src).slice(0,5)==='data:') icon=im.src; }catch(_){}
                 window.rayApp.fs.startDrag(items, icon); try{ if(e) e.preventDefault(); }catch(_){} return true; }catch(_){ return false; } };
