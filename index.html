@@ -7299,7 +7299,9 @@
                     const w=Math.min(1280,Math.round(sw*0.62)), h=Math.min(920,Math.round(sh*0.86));
                     const feat='popup=yes,width='+w+',height='+h+',left='+((window.screen&&screen.availLeft)||0)+',top='+((window.screen&&screen.availTop)||0)+',resizable=yes,scrollbars=yes';
                     const win=window.open('/cbct_suite.html?v='+Date.now()+'&popout=1','rcViewerWin',feat);
-                    if(!win){ showToast('팝업이 차단되었습니다. 브라우저에서 이 사이트의 팝업을 허용한 뒤 다시 시도하세요.'); return; }
+                    // 🪟 Electron에선 핸들러가 창을 열어도 window.open이 null을 반환할 수 있다 → 실패로 단정하지 않고,
+                    //    별도 창의 CBCT_READY(onMsg의 ev.source 포착)로 창 핸들을 잡아 임베드를 숨긴다. 2.5초 내 못 잡으면 안내.
+                    if(!win){ try{ ov.__lvReadyReplay=_lvPopReplay; }catch(_){} setTimeout(()=>{ try{ if(!(ov.__lvWin && !ov.__lvWin.closed)){ showToast('뷰어 새 창을 열지 못했습니다. 앱을 최신 버전으로 업데이트해 주세요.'); } }catch(_){} }, 2500); return; }
                     ov.__lvWin=win; viewerReady=false;   // 새 창의 CBCT_READY 대기(그때 큐 전송 + 상태 재동기)
                     ov.__lvReadyReplay=_lvPopReplay;
                     // 🔌 '뷰어는 하나만' — 빌트인 iframe의 WebGL을 즉시 반납(about:blank)해 완전히 끈다. 새 창이 유일한 뷰어.
@@ -7341,6 +7343,16 @@
             const post = (p)=>{ if(!p) return; try{ if(/LOAD/.test(String(p.type||''))){ const _emp=ov.querySelector('#_lv-empty'); if(_emp) _emp.style.display='none'; } }catch(_){}   /* 어떤 경로의 파일 로드든(로컬·클라우드·OS·더블클릭) 빈상태 오버레이를 확실히 숨김 — 드롭 후 화면 안 바뀌던 버그 수정 */ _lvCapture(p); if(viewerReady){ try{ _lvTarget().postMessage(p, '*'); }catch(_){} } else queue.push(p); };
             const onMsg = (ev)=>{
                 if(!ev.data || ev.data.type !== 'CBCT_READY') return;
+                // 🪟 [별도 창 견고화] 별도 창(popout)에서 온 READY면 그 창을 전송 타깃으로 확정한다.
+                //    Electron에서 window.open이 null을 반환해도(핸들러는 창을 열어줌) ev.source로 창 핸들을 잡아
+                //    임베드 뷰어를 숨기고(별도 창이 유일 뷰어) 현재 상태를 그 창으로 재동기 → "빌트인으로 덮임" 방지.
+                try{ if(ev.source && fr && ev.source!==fr.contentWindow && ev.source!==window){
+                        if(ov.__lvWin!==ev.source){ ov.__lvWin=ev.source; ov.__lvReadyReplay=_lvPopReplay; }
+                        try{ ov.style.display='none'; ov.style.pointerEvents='none'; ov.__lvHidden=true; if(fr) fr.src='about:blank'; }catch(_){}
+                        try{ if(window.__rcViewerDock){ window.__rcViewerDock=false; document.body.classList.remove('rc-vdock'); window._rcDockStop&&window._rcDockStop(); const t=document.getElementById('rc-dock-splitter'); if(t) t.style.display='none'; } }catch(_){}
+                        try{ if(window.__rcFitViewer) window.__rcFitViewer(); }catch(_){}
+                        try{ if(window.__rcUpdateViewerFab) window.__rcUpdateViewerFab(); }catch(_){}
+                    } }catch(_){}
                 viewerReady = true; try{ stat.style.display = 'none'; }catch(_){}
                 while(queue.length){ try{ _lvTarget().postMessage(queue.shift(), '*'); }catch(_){} }
                 try{ if(ov.__lvReadyReplay){ const _r=ov.__lvReadyReplay; ov.__lvReadyReplay=null; setTimeout(_r, 140); } }catch(_){}   // 🪟 새 창 READY → 현재 상태 재동기
