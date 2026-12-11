@@ -7431,8 +7431,10 @@
                 let _hideT=null;
                 const _loadable=(e)=>{ const hasInt=(window.__sfDragFileRef&&window.__sfDragFileRef.length); let hasOs=false; try{ hasOs=!!(e.dataTransfer)&&Array.prototype.indexOf.call(e.dataTransfer.types||[],'Files')>=0; }catch(_){} return hasInt||hasOs; };
                 // 🧩 iframe이 HTML5 드래그 이벤트를 가로채 드롭존(부모 오버레이)이 못 받는 문제 → 드래그 중엔 iframe pointer-events:none, 끝나면 복원.
-                const _dzFrameOff=()=>{ try{ if(fr) fr.style.pointerEvents='none'; }catch(_){} };
-                const _dzFrameOn=()=>{ try{ if(fr) fr.style.pointerEvents=''; }catch(_){} };
+                /* ⚠️ iframe을 pointer-events:none로 끄면 iframe이 드롭을 못 받아 'iframe→부모 DROP_REF' 경로가 깨진다.
+                   이제 드롭은 iframe이 직접 받아 부모에 알리므로 iframe은 '항상' 상호작용 유지(=이 둘은 no-op). */
+                const _dzFrameOff=()=>{};
+                const _dzFrameOn=()=>{};
                 const _onWinOver=(e)=>{ try{ if(ov.__lvHidden||ov.style.display==='none') return; if(!_loadable(e)) return; dz.style.display='flex'; _dzFrameOff(); if(_hideT) clearTimeout(_hideT); _hideT=setTimeout(()=>{ dz.style.display='none'; _dzFrameOn(); }, 900); }catch(_){} };
                 window.addEventListener('dragover', _onWinOver, true);
                 // 🖱 메인페이지 파일카드 드래그 '시작' 즉시 드롭존 표시 → 뷰어 '전체 영역'이 드롭 타깃(점선 상자 조준 불필요). 드롭/종료 시 숨김.
@@ -7527,6 +7529,17 @@
                     for(const f of others){ const low=String(f.name||'').toLowerCase(); const u=URL.createObjectURL(f); (window.__rcViewerUrls=window.__rcViewerUrls||[]).push(u); let p; if(/\.(ply|stl|obj|glb|gltf)$/.test(low)) p={type:'RAYCLOUD_LOAD_MESH', urls:[u], names:[f.name]}; else if(RC_IMG_RE.test(low)) p={type:'RAYCLOUD_LOAD_2D', url:u, name:f.name}; else p={type:'RAYCLOUD_LOAD_IMAGE', url:u, name:f.name}; post(p); }
                     try{ setTimeout(()=>{ try{ stat.style.display='none'; }catch(_){} }, 1500); }catch(_){}
                 }
+                // 🧩 [확실한 드롭 경로] iframe(뷰어 콘텐츠)이 카드 드롭을 직접 받아 부모에 알려오면 → 현재 드래그중인 파일카드(__sfDragFileRef)를 로드.
+                //    HTML5 드롭/좌표 추정에 의존하지 않고, '실제로 드롭을 받는' iframe이 신호를 주므로 임베드·도킹 모드에서 확실히 동작.
+                window.__rcViewerDropRefs = async function(){
+                    var refs=(window.__sfDragFileRef&&window.__sfDragFileRef.length)?window.__sfDragFileRef.slice():null;
+                    if(!refs||!refs.length) return false;
+                    try{ window.__rcDropHandled=Date.now(); }catch(_){}
+                    try{ _lvShow(); }catch(_){}
+                    try{ await _lvLoadDescs(refs); }catch(_){}
+                    try{ var _pk=window.__rcViewerPatientKey||window.__selectedPatientKey||window.__sfPatientFilter; if(_pk && window._sfAssignDraggedToPatient){ var _ds=refs.map(function(r){ return {rootId:r.rootId, rpath:r.rpath, rootName:r.rootName||'', fname:r.fname||'', modality:r.modality||'', studyDate:r.studyDate||'', mtime:Number(r.mtime)||0, cloud:r.cloud, mime:r.mime, size:r.size}; }); window._sfAssignDraggedToPatient(_pk, _ds, {silent:false}).then(function(n){ try{ if(n && window.__sfPatientFilter===_pk && window.__sfRender) window.__sfRender(); }catch(_){} }).catch(function(){}); } }catch(_){}
+                    return true;
+                };
             })();
             // 🗂 특정 파일을 명시적으로 열도록 호출된 경우에만 자동 로드(더블클릭 등). Viewer 버튼(빈 호출)은 자동 로드 없음.
             if(fname){ try{ await _lvLoadFile(pathArr, fname, alsoNames); }catch(_){} }
@@ -21473,6 +21486,8 @@ pdfjsScript,
         try{ document.addEventListener('dragstart', function(e){ try{ var t=e.target; var tag=(t&&t.getAttribute&&(t.getAttribute('class')||'').slice(0,34))||(t&&t.tagName)||'?'; window._rcDragDbg('GLOBAL dragstart ['+tag+'] draggable='+(t&&t.getAttribute&&t.getAttribute('draggable'))); }catch(_){} }, true); }catch(_){}
         try{ document.addEventListener('dragend', function(e){ try{ window._rcDragDbg('GLOBAL dragend @('+e.clientX+','+e.clientY+')'); }catch(_){} }, true); }catch(_){}
         try{ document.addEventListener('pointerdown', function(e){ try{ var t=e.target; var c=t&&t.closest&&t.closest('._pt-file,._sr-file'); if(c) window._rcDragDbg('pointerdown on CARD ('+(c.getAttribute('data-fname')||'')+')'); }catch(_){} }, true); }catch(_){}
+        // 🧩 [전역·상시] 뷰어 iframe이 '카드 드롭을 받았다'고 알려오면 → 현재 드래그중 파일을 뷰어에 로드(임베드·도킹 확실 경로).
+        try{ window.addEventListener('message', function(ev){ try{ var d=ev&&ev.data; if(d && d.type==='RC_VIEWER_DROP_REF'){ window._rcDragDbg&&window._rcDragDbg('✅ iframe→부모 DROP_REF 수신 → 뷰어 로드'); if(window.__rcViewerDropRefs){ window.__rcViewerDropRefs(); } else { window._rcDragDbg&&window._rcDragDbg('  ⚠ __rcViewerDropRefs 없음(뷰어 미초기화)'); } } }catch(_){} }); }catch(_){}
         function appendMainMessage(sender, text, picBase64, dateStr, msgId, createdAt) {
             const chatBody = document.getElementById('main-chat-body');
 
