@@ -6636,6 +6636,8 @@
             try{ post({ type:'RAYCLOUD_MANIFEST', items:items }); }catch(_){}
             // 🧑‍⚕️ 환자 리스트도 뷰어 서랍에 전달(소스 전환 탭)
             try{ const pl=(await (await fetch(API_URL+'/api/pms/patients')).json()).items||[]; post({ type:'RAYCLOUD_PATIENTS', patients:pl }); }catch(_){}
+            // 🧑‍⚕️ [환자뷰 전용] 환자용으로 뷰어가 열렸으면 — 서랍을 '그 환자 파일만' 보이도록 고정(소스탭·환자목록 숨김). 환자키 없으면(폴더 열람) 일반 모드.
+            try{ post({ type:'RAYCLOUD_PATIENT_CONTEXT', key:(window.__rcViewerPatientKey||''), name:'' }); }catch(_){}
             return items.length;
         }
 
@@ -6645,6 +6647,7 @@
                 // 📱 모바일(공유폴더 미지원)도 뷰어를 열어 '클라우드 저장소' 데이터를 DATA 서랍에서 열람할 수 있게 한다.
                 const sup = !!(window.RCFolder && window.RCFolder.supported);
                 const p = (sup && Array.isArray(window.__sfPath)) ? window.__sfPath.slice() : [];
+                try{ window.__rcViewerPatientKey=''; }catch(_){}   // 폴더 열람 = 환자뷰 전용 아님(서랍 소스탭 복원)
                 window.rcOpenInLiveViewer(p, null);
             }catch(e){ showToast('뷰어를 열 수 없습니다.'); }
         };
