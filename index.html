@@ -21487,7 +21487,23 @@ pdfjsScript,
         try{ document.addEventListener('dragend', function(e){ try{ window._rcDragDbg('GLOBAL dragend @('+e.clientX+','+e.clientY+')'); }catch(_){} }, true); }catch(_){}
         try{ document.addEventListener('pointerdown', function(e){ try{ var t=e.target; var c=t&&t.closest&&t.closest('._pt-file,._sr-file'); if(c) window._rcDragDbg('pointerdown on CARD ('+(c.getAttribute('data-fname')||'')+')'); }catch(_){} }, true); }catch(_){}
         // 🧩 [전역·상시] 뷰어 iframe이 '카드 드롭을 받았다'고 알려오면 → 현재 드래그중 파일을 뷰어에 로드(임베드·도킹 확실 경로).
-        try{ window.addEventListener('message', function(ev){ try{ var d=ev&&ev.data; if(d && d.type==='RC_VIEWER_DROP_REF'){ window._rcDragDbg&&window._rcDragDbg('✅ iframe→부모 DROP_REF 수신 → 뷰어 로드'); if(window.__rcViewerDropRefs){ window.__rcViewerDropRefs(); } else { window._rcDragDbg&&window._rcDragDbg('  ⚠ __rcViewerDropRefs 없음(뷰어 미초기화)'); } } }catch(_){} }); }catch(_){}
+        //    뷰어 재사용 시 생성 IIFE가 안 돌아 __rcViewerDropRefs가 없을 수 있으므로, 항상 존재하는 공개 API __rcLV.loadRefs 를 직접 사용.
+        window.__rcViewerDropByMsg = async function(){
+            var refs=(window.__sfDragFileRef&&window.__sfDragFileRef.length)?window.__sfDragFileRef.slice():null;
+            if(!refs||!refs.length){ window._rcDragDbg&&window._rcDragDbg('  ⚠ 드래그 파일참조 없음(__sfDragFileRef)'); return false; }
+            try{ window.__rcDropHandled=Date.now(); }catch(_){}
+            var LV=window.__rcLV;
+            if(LV && LV.loadRefs && LV.ov && document.body.contains(LV.ov) && !LV.ov.__lvDead){
+                try{ if(LV.show) LV.show(); }catch(_){}
+                try{ await LV.loadRefs(refs); window._rcDragDbg&&window._rcDragDbg('  ▶ __rcLV.loadRefs 실행'); }catch(e){ window._rcDragDbg&&window._rcDragDbg('  ❌ loadRefs 오류: '+((e&&e.message)||e)); }
+            } else if(window.__rcViewerDropRefs){ try{ await window.__rcViewerDropRefs(); }catch(_){} }
+            else if(window._sfOpenPmsFile){ try{ await window._sfOpenPmsFile(refs[0]); }catch(_){} }
+            else { window._rcDragDbg&&window._rcDragDbg('  ⚠ 뷰어 로더 없음(__rcLV 미존재)'); return false; }
+            // 👤 환자뷰면 드롭 파일을 그 환자에 자동 연결
+            try{ var _pk=window.__rcViewerPatientKey||window.__selectedPatientKey||window.__sfPatientFilter; if(_pk && window._sfAssignDraggedToPatient){ var _ds=refs.map(function(r){ return {rootId:r.rootId, rpath:r.rpath, rootName:r.rootName||'', fname:r.fname||'', modality:r.modality||'', studyDate:r.studyDate||'', mtime:Number(r.mtime)||0, cloud:r.cloud, mime:r.mime, size:r.size}; }); window._sfAssignDraggedToPatient(_pk, _ds, {silent:false}).then(function(n){ try{ if(n && window.__sfPatientFilter===_pk && window.__sfRender) window.__sfRender(); }catch(_){} }).catch(function(){}); } }catch(_){}
+            return true;
+        };
+        try{ window.addEventListener('message', function(ev){ try{ var d=ev&&ev.data; if(d && d.type==='RC_VIEWER_DROP_REF'){ window._rcDragDbg&&window._rcDragDbg('✅ iframe→부모 DROP_REF 수신 → 뷰어 로드'); window.__rcViewerDropByMsg(); } }catch(_){} }); }catch(_){}
         function appendMainMessage(sender, text, picBase64, dateStr, msgId, createdAt) {
             const chatBody = document.getElementById('main-chat-body');
 
