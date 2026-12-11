@@ -7412,7 +7412,9 @@
                 isOpen:()=>!((ov.style.display==='none')||ov.__lvHidden),
                 // 🔄 뷰어 새로 시작 — iframe 리로드 + 준비상태/큐 초기화(환자 전환 시 이전 3D 데이터 잔존 방지)
                 reset:()=>{ try{ viewerReady=false; queue.length=0; ov.__lvMaxed=false; try{ window.__rcApplied=[]; }catch(_){} const _f=ov.querySelector('#_lv-frame')||fr; if(_f) _f.src='/cbct_suite.html?v='+Date.now(); try{ stat.style.display=''; }catch(_){} try{ const _emp=ov.querySelector('#_lv-empty'); if(_emp) _emp.style.display='flex'; }catch(_){} }catch(_){} },
-                loadPath:_lvLoadFile, loadRefs:_lvLoadDescs };
+                loadPath:_lvLoadFile };
+            /* ⚠️ loadRefs(_lvLoadDescs)는 아래 IIFE 안에서 선언되므로 여기서 참조하면 ReferenceError로 __rcLV 생성 자체가 실패한다.
+               → __rcLV 생성 후 IIFE 내부에서 window.__rcLV.loadRefs = _lvLoadDescs 로 연결한다(스코프 버그 수정). */
             try{ if(window.__rcUpdateViewerFab) window.__rcUpdateViewerFab(); }catch(_){}
             // 🪟 별도 창 전용 모드(기본 ON) — 뷰어가 생성되면 즉시 별도 OS 창으로 띄운다(도킹/임베드 미사용, 불안정 제거).
             //    빌트인 iframe은 _lvOpenWindow가 about:blank로 비우고 통신 허브로만 쓴다. 롤백: window.__VIEWER_WIN_ONLY=false.
@@ -7529,6 +7531,8 @@
                     for(const f of others){ const low=String(f.name||'').toLowerCase(); const u=URL.createObjectURL(f); (window.__rcViewerUrls=window.__rcViewerUrls||[]).push(u); let p; if(/\.(ply|stl|obj|glb|gltf)$/.test(low)) p={type:'RAYCLOUD_LOAD_MESH', urls:[u], names:[f.name]}; else if(RC_IMG_RE.test(low)) p={type:'RAYCLOUD_LOAD_2D', url:u, name:f.name}; else p={type:'RAYCLOUD_LOAD_IMAGE', url:u, name:f.name}; post(p); }
                     try{ setTimeout(()=>{ try{ stat.style.display='none'; }catch(_){} }, 1500); }catch(_){}
                 }
+                // 🔗 [스코프 버그 수정] __rcLV.loadRefs 를 여기서 연결(_lvLoadDescs가 이 IIFE 스코프에 선언돼 있음). 위 리터럴에서 참조하면 ReferenceError.
+                try{ if(window.__rcLV) window.__rcLV.loadRefs = _lvLoadDescs; }catch(_){}
                 // 🧩 [확실한 드롭 경로] iframe(뷰어 콘텐츠)이 카드 드롭을 직접 받아 부모에 알려오면 → 현재 드래그중인 파일카드(__sfDragFileRef)를 로드.
                 //    HTML5 드롭/좌표 추정에 의존하지 않고, '실제로 드롭을 받는' iframe이 신호를 주므로 임베드·도킹 모드에서 확실히 동작.
                 window.__rcViewerDropRefs = async function(){
