@@ -21492,13 +21492,24 @@ pdfjsScript,
             var refs=(window.__sfDragFileRef&&window.__sfDragFileRef.length)?window.__sfDragFileRef.slice():null;
             if(!refs||!refs.length){ window._rcDragDbg&&window._rcDragDbg('  ⚠ 드래그 파일참조 없음(__sfDragFileRef)'); return false; }
             try{ window.__rcDropHandled=Date.now(); }catch(_){}
-            var LV=window.__rcLV;
-            if(LV && LV.loadRefs && LV.ov && document.body.contains(LV.ov) && !LV.ov.__lvDead){
-                try{ if(LV.show) LV.show(); }catch(_){}
-                try{ await LV.loadRefs(refs); window._rcDragDbg&&window._rcDragDbg('  ▶ __rcLV.loadRefs 실행'); }catch(e){ window._rcDragDbg&&window._rcDragDbg('  ❌ loadRefs 오류: '+((e&&e.message)||e)); }
-            } else if(window.__rcViewerDropRefs){ try{ await window.__rcViewerDropRefs(); }catch(_){} }
-            else if(window._sfOpenPmsFile){ try{ await window._sfOpenPmsFile(refs[0]); }catch(_){} }
-            else { window._rcDragDbg&&window._rcDragDbg('  ⚠ 뷰어 로더 없음(__rcLV 미존재)'); return false; }
+            var r0=refs[0]; var LV=window.__rcLV;
+            try{
+                if(LV && LV.loadRefs && LV.ov && document.body.contains(LV.ov) && !LV.ov.__lvDead){
+                    // 살아있는 뷰어 재사용(상태 유지, 클라우드/로컬 모두 처리)
+                    try{ if(LV.show) LV.show(); }catch(_){}
+                    await LV.loadRefs(refs);
+                    window._rcDragDbg&&window._rcDragDbg('  ▶ __rcLV.loadRefs 실행');
+                } else if(window.rcOpenInLiveViewer){
+                    // 뷰어 없음/죽음 → '캐노니컬 열기'(경로+파일명)로 새로 생성해 로드(= Viewer로 열기 메뉴와 동일 경로)
+                    var parts=String(r0.rpath||'').split('/'); var fn=parts.pop();
+                    try{ if(r0.rootId && window.RCFolder && window.RCFolder.setActiveRoot) await window.RCFolder.setActiveRoot(r0.rootId); }catch(_){}
+                    window._rcDragDbg&&window._rcDragDbg('  ▶ rcOpenInLiveViewer('+fn+') 실행');
+                    await window.rcOpenInLiveViewer(parts, fn);
+                } else {
+                    window._rcDragDbg&&window._rcDragDbg('  ⚠ 뷰어 열기 함수 없음(rcOpenInLiveViewer 부재)');
+                    return false;
+                }
+            }catch(e){ window._rcDragDbg&&window._rcDragDbg('  ❌ 로드 오류: '+((e&&e.message)||e)); }
             // 👤 환자뷰면 드롭 파일을 그 환자에 자동 연결
             try{ var _pk=window.__rcViewerPatientKey||window.__selectedPatientKey||window.__sfPatientFilter; if(_pk && window._sfAssignDraggedToPatient){ var _ds=refs.map(function(r){ return {rootId:r.rootId, rpath:r.rpath, rootName:r.rootName||'', fname:r.fname||'', modality:r.modality||'', studyDate:r.studyDate||'', mtime:Number(r.mtime)||0, cloud:r.cloud, mime:r.mime, size:r.size}; }); window._sfAssignDraggedToPatient(_pk, _ds, {silent:false}).then(function(n){ try{ if(n && window.__sfPatientFilter===_pk && window.__sfRender) window.__sfRender(); }catch(_){} }).catch(function(){}); } }catch(_){}
             return true;
