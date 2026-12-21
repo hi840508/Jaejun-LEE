@@ -1256,7 +1256,7 @@ function authUser(req) {
     return s.name;
 }
 // 🔐 세션 유효성 핑 — 클라가 주기적으로 호출. 토큰이 무효(다른 기기 로그인으로 revoke)면 401 → 클라가 자동 로그아웃.
-app.get('/api/auth/ping', (req, res) => { const me = authUser(req); if (!me) return res.status(401).json({ ok: false }); res.json({ ok: true, name: me }); });
+app.get('/api/auth/ping', (req, res) => { const me = authUser(req); if (!me) return res.status(401).json({ ok: false }); res.json({ ok: true, name: me, isAdmin: isAdminName(me) }); });
 // 🔐 앱 전용 '기기 세션(device)' 발급 — 유효 로그인 상태(현재 토큰)에서만 호출. 반환 토큰은 단일세션(브라우저 로그인)에 영향받지 않는 상주 토큰.
 //    앱이 이 토큰을 메인프로세스에 영속 저장하고 이후 x-auth-token으로 사용 → 웹에 로그인해도 앱은 같은 계정 유지 → 환자리스트 통일.
 app.post('/api/auth/device-token', (req, res) => {
