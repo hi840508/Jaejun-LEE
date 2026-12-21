@@ -16,14 +16,15 @@
     <link rel="icon" href="/icon-512.png" type="image/png">
     <!-- ⚡ 체감속도: 연결 선점(preconnect/dns-prefetch)로 CDN 핸드셰이크 지연 축소 -->
     <link rel="dns-prefetch" href="https://cdnjs.cloudflare.com">
-    <link rel="dns-prefetch" href="https://t1.daumcdn.net">
+    <link rel="dns-prefetch" href="https://t1.kakaocdn.net">
     <!-- socket.io: 로그인 직후 소켓 연결에 쓰이므로 블로킹 유지(경량) -->
     <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
     <!-- ⚡ 아래 라이브러리는 첫 화면에 불필요(QR·우편번호·PDF·캡처) → defer로 첫 페인트 비차단.
-         전역(QRCode·daum·jsQR·jspdf·html2canvas·pdfjsLib)은 모두 함수/사용자동작 시점에만 호출되며,
+         전역(QRCode·kakao/daum·jsQR·jspdf·html2canvas·pdfjsLib)은 모두 함수/사용자동작 시점에만 호출되며,
          defer 스크립트는 DOMContentLoaded 이전에 문서순서대로 실행되므로 정의 보장됨(회귀 없음). -->
     <script src="https://cdn.jsdelivr.net/npm/qrcode@1.4.4/build/qrcode.min.js" defer></script>
-    <script src="https://t1.daumcdn.net/mapjsapi/bundle/postcode/prod/postcode.v2.js" defer></script>
+    <!-- 📍 우편번호(주소검색): 공식 kakaocdn 번들. 레거시 daumcdn 도메인은 위젯에 "사이트 변경 예정" 안내가 떠서 교체. 전역은 kakao.Postcode(구버전 호환상 daum.Postcode도 노출될 수 있어 호출부에서 둘 다 처리). -->
+    <script src="https://t1.kakaocdn.net/mapjsapi/bundle/postcode/prod/postcode.v2.js" defer></script>
     <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js" defer></script>
     <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js" defer></script>
     <script src="https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.1/dist/jspdf.plugin.autotable.min.js" defer></script>
@@ -1480,7 +1481,7 @@
       --gradient-accent:linear-gradient(145deg,#ee0068 0%,#c60058 100%);
     }
     /* 💬 메신저 = 떠있는 둥근 카드(카톡식) — 가장자리 라운드 · 약간 작게 · 둥둥 떠있는 그림자 */
-    .messenger-drawer{ top:16px !important; bottom:16px !important; height:auto !important; max-height:calc(100dvh - 32px) !important; max-width:400px !important; right:-500px; border:1px solid rgba(255,255,255,.12) !important; border-radius:14px !important; box-shadow:0 32px 90px rgba(0,0,0,.55), 0 4px 14px rgba(0,0,0,.4) !important; overflow:hidden !important; transition:right .3s cubic-bezier(.4,0,.2,1), max-width .25s ease !important; }
+    .messenger-drawer{ top:16px !important; bottom:16px !important; height:auto !important; max-height:calc(100dvh - 32px) !important; max-width:min(650px, calc(100vw - 32px)) !important; right:-500px; border:1px solid rgba(255,255,255,.12) !important; border-radius:14px !important; box-shadow:0 32px 90px rgba(0,0,0,.55), 0 4px 14px rgba(0,0,0,.4) !important; overflow:hidden !important; transition:right .3s cubic-bezier(.4,0,.2,1), max-width .25s ease !important; }
     /* 🔳 메신저 최대화(카카오톡식) — 넓게 */
     .messenger-drawer.msgr-max{ max-width:min(900px, calc(100vw - 32px)) !important; }
     .messenger-drawer.open{ right:18px !important; }
@@ -1846,6 +1847,10 @@
     html[data-ak-theme="dark"] .smn-btn, html[data-ak-theme="dark"] .cat-chip{ background:#15171b !important; border-color:#2a2e35 !important; color:#cbd1d8 !important; }
     html[data-ak-theme="dark"] .smn-btn:hover, html[data-ak-theme="dark"] .cat-chip:hover{ background:#1c2027 !important; border-color:#3a4150 !important; color:#e7e9ec !important; }
     html[data-ak-theme="dark"] .smn-btn.active, html[data-ak-theme="dark"] .cat-chip.active{ background:#c4e000 !important; color:#000 !important; border-color:#c4e000 !important; box-shadow:none !important; }
+    /* 🩹 [잔여 흰 배경 마감] 클래스 규칙으로 흰 배경을 주던 메인 영역(인라인 스윕이 못 잡는) — 네비 바 컨테이너·마켓 헤더·표 헤더 */
+    html[data-ak-theme="dark"] .smnav{ background:#15171b !important; border-color:#2a2e35 !important; box-shadow:none !important; }
+    html[data-ak-theme="dark"] #market-head{ background:#0b0c0e !important; }
+    html[data-ak-theme="dark"] .history-table th{ background:#121419 !important; color:#cbd1d8 !important; border-color:#2a2e35 !important; }
     /* 🖱 [버그 클래스 일괄 수정] 호버/활성 시 '흰 배경으로 바뀌어 글씨가 안 보이던' 리스트·버튼·탭·칩 전부 → 다크 하이라이트.
        (메신저 아이디 리스트 .friend-item:hover 포함 — 사용자 지적의 핵심) */
     html[data-ak-theme="dark"] .yt-menu-btn:hover,
@@ -4000,7 +4005,27 @@
         window._msgrToggleMax = function(){
             const d=document.getElementById('messenger-drawer'); if(!d) return;
             d.classList.toggle('msgr-max');
-            const b=document.getElementById('msgr-max-btn'); if(b){ b.title = d.classList.contains('msgr-max')?'기본 크기로':'최대화'; }
+            const isMax = d.classList.contains('msgr-max');
+            const b=document.getElementById('msgr-max-btn'); if(b){ b.title = isMax?'기본 크기로':'최대화'; try{ b.setAttribute('aria-label', isMax?'기본 크기로':'최대화'); }catch(_){} }
+            // 🧷 드래그로 이동된 상태에서 크기 변경 시 우측이 화면 밖으로 넘쳐 '잘리는' 현상 방지 —
+            //    목표 폭 기준으로 좌표를 즉시 재클램프(점프 없음) + 트랜지션(.25s) 후 실측으로 한 번 더 보정.
+            try{
+                if(d.getAttribute('data-moved')){
+                    const vw=window.innerWidth, vh=window.innerHeight, margin=12;
+                    const reclamp=function(w){
+                        let left=parseFloat(d.style.left); if(isNaN(left)){ left=d.getBoundingClientRect().left; }
+                        let top=parseFloat(d.style.top);  if(isNaN(top)){ top=d.getBoundingClientRect().top; }
+                        left=Math.max(margin, Math.min(left, vw - w - margin));
+                        top=Math.max(8, Math.min(top, vh - 60));
+                        d.style.right='auto'; d.style.left=left+'px'; d.style.top=top+'px';
+                        window.__msgrPos={x:left,y:top};
+                    };
+                    // 목표 폭(CSS .msgr-max=min(900,100vw-32) / 기본=min(650,100vw-32))으로 즉시 보정
+                    reclamp(Math.min(isMax?900:650, vw-32));
+                    // 트랜지션 종료 후 실제 렌더 폭으로 재확인(패딩/콘텐츠 차이 흡수)
+                    setTimeout(function(){ try{ reclamp(Math.round(d.getBoundingClientRect().width)||d.offsetWidth||360); }catch(_){} }, 300);
+                }
+            }catch(_){}
         };
         // (친구 추가 모달 제거 — 카카오톡식 슬라이드다운 _msgrToggleAddFriend 로 대체)
 
@@ -4415,7 +4440,10 @@
 
         // 📍 다음(카카오) 우편번호 — 앱/모바일 WebView에서 .open()은 팝업 차단되므로 반드시 embed(iframe) 방식으로 인페이지 모달에 삽입.
         window._openDaumPostcode = function(onComplete){
-            if(typeof daum === 'undefined' || !daum.Postcode){ showToast('주소 검색을 불러오지 못했습니다. 인터넷 연결을 확인 후 잠시 뒤 다시 시도해 주세요.'); return; }
+            // 🔁 공식(kakaocdn) 번들은 kakao.Postcode를 노출. 구버전/캐시 호환으로 daum.Postcode도 폴백 처리.
+            var _Postcode = (typeof kakao !== 'undefined' && kakao && kakao.Postcode) ? kakao.Postcode
+                          : ((typeof daum !== 'undefined' && daum && daum.Postcode) ? daum.Postcode : null);
+            if(!_Postcode){ showToast('주소 검색을 불러오지 못했습니다. 인터넷 연결을 확인 후 잠시 뒤 다시 시도해 주세요.'); return; }
             var ov = document.createElement('div');
             ov.style.cssText = 'position:fixed;inset:0;z-index:100003;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:14px;';
             var box = document.createElement('div');
@@ -4435,7 +4463,7 @@
             xb.onclick = close;
             ov.addEventListener('click', function(e){ if(e.target === ov) close(); });
             try {
-                var pc = new daum.Postcode({
+                var pc = new _Postcode({
                     oncomplete: function(data){ try{ onComplete(data); }catch(_){}; close(); },
                     width: '100%', height: '100%', maxSuggestItems: 5
                 });
@@ -4694,10 +4722,21 @@
                 +   '<input type="text" class="rc-name" placeholder="'+namePh+'" value="'+esc(v.name)+'" style="flex:1; padding:8px 9px; border-radius:6px; border:1px solid var(--border-color); font-size:12px;">'
                 +   '<input type="tel" class="rc-phone" placeholder="전화번호" value="'+esc(v.phone)+'" style="width:130px; padding:8px 9px; border-radius:6px; border:1px solid var(--border-color); font-size:12px;">'
                 + '</div>'
-                + '<input type="text" class="rc-addr" placeholder="주소 (선택 · 동까지만 입력 가능)" value="'+esc(v.addr)+'" style="padding:8px 9px; border-radius:6px; border:1px solid var(--border-color); font-size:12px;">'
+                + '<div style="display:flex; gap:6px;">'
+                +   '<input type="text" class="rc-addr" placeholder="주소 (선택 · 동까지만 입력 가능)" value="'+esc(v.addr)+'" style="flex:1; padding:8px 9px; border-radius:6px; border:1px solid var(--border-color); font-size:12px;">'
+                +   '<button type="button" class="rc-addr-btn" onclick="window._rcAddrSearch(this)" style="flex:none; padding:8px 10px; border:1px solid #93c5fd; background:#eff6ff; color:#0f2f52; border-radius:6px; font-size:12px; font-weight:700; cursor:pointer; white-space:nowrap;">🔍 주소</button>'
+                + '</div>'
                 + '</div>'
                 + '<button type="button" onclick="this.parentNode.remove()" title="이 거래처 삭제" style="flex:none; width:36px; border:1px solid #fca5a5; background:#fff; color:#dc2626; border-radius:8px; font-weight:800; cursor:pointer;">✕</button>';
             list.appendChild(row);
+        };
+        // 🔍 거래처 주소 간편 검색 — 버튼이 속한 행의 .rc-addr 칸에 도로명주소 채움(회원가입 거래처 입력용)
+        window._rcAddrSearch = function(btn){
+            if(!window._openDaumPostcode){ try{ showToast('주소 검색을 불러오지 못했습니다. 잠시 뒤 다시 시도해 주세요.'); }catch(_){} return; }
+            window._openDaumPostcode(function(data){
+                var wrap = btn && btn.parentNode; var inp = wrap ? wrap.querySelector('.rc-addr') : null;
+                if(inp){ inp.value = _daumAddr(data); try{ inp.focus(); }catch(_){} try{ if(window.updateRegProgress) updateRegProgress(); }catch(_){} }
+            });
         };
         window.getRegClinics = function(){ return [].slice.call(document.querySelectorAll('#reg-clinic-list > div')).map(function(row){
             var n=(row.querySelector('.rc-name')||{}).value||'', p=(row.querySelector('.rc-phone')||{}).value||'', a=(row.querySelector('.rc-addr')||{}).value||'';
@@ -9081,7 +9120,8 @@
                 // ⚡ 즉시 렌더: 직전 렌더 HTML 캐시(같은 폴더집합·3분)가 있으면 '즉시' 그려 재진입 대기 0 → 아래에서 조용히 갱신(깜빡임 없음).
                 const _rkeyNow=(roots||[]).filter(r=>r&&r.connected).map(r=>String(r.id)).sort().join(',');
                 const _htmlC=window.__sfRenderHtmlCache;
-                if(_htmlC && _htmlC.key===_rkeyNow && (Date.now()-_htmlC.at)<180000){ grid.innerHTML=_htmlC.html; }
+                let _cachePaintedHtml='';
+                if(_htmlC && _htmlC.key===_rkeyNow && (Date.now()-_htmlC.at)<180000){ grid.innerHTML=_htmlC.html; _cachePaintedHtml=_htmlC.html; }
                 else { const _sfWalkFresh=(function(){ try{ var c=window.__sfWalkCache; return !!(c && (Date.now()-c.at)<180000); }catch(_){ return false; } })(); if(!_sfWalkFresh) grid.innerHTML=bar+'<div style="padding:40px 20px;text-align:center;color:#9aa2ac;font-size:13px;display:flex;flex-direction:column;align-items:center;gap:12px;"><svg width="30" height="30" viewBox="0 0 50 50"><circle cx="25" cy="25" r="20" fill="none" stroke="#23262d" stroke-width="5"/><circle cx="25" cy="25" r="20" fill="none" stroke="#c4e000" stroke-width="5" stroke-linecap="round" stroke-dasharray="80 160"><animateTransform attributeName="transform" type="rotate" from="0 25 25" to="360 25 25" dur="0.85s" repeatCount="indefinite"/></circle></svg><div>모든 폴더에서 파일을 불러오는 중…</div></div>'; }
                 const _reconnect=async(rid)=>{ try{ if(R.setActiveRoot) await R.setActiveRoot(rid); const ok=R.ensureAccess?await R.ensureAccess():false; if(ok){ showToast('✅ 연결됨'); _sfRenderMergedLocal(ov); } else showToast('연결 권한이 거부되었습니다. 폴더를 다시 선택해 주세요.'); }catch(_){ showToast('재연결 실패'); } };
                 const wireBar=()=>{ grid.querySelectorAll('._ml-folder').forEach(el=>{ const rid=el.getAttribute('data-rootid'); const conn=el.getAttribute('data-conn')==='1';
@@ -9190,7 +9230,8 @@
                 }).join('');
                 const body=chipbar+secs;
                 const _finalHtml=bar+(all.length>=3000*Math.max(1,connRoots.length)?'<div style="font-size:12px;color:#94a3b8;margin:0 2px 8px;">일부 항목이 생략되었습니다.</div>':'')+body;
-                grid.innerHTML=_finalHtml;
+                // ⚡ 캐시로 이미 '동일한' DOM을 즉시 그렸으면 재주입 생략 → 이중 리플로우(페이지 전환마다 버벅임) 제거. 내용이 바뀐 경우에만 교체.
+                if(!(_cachePaintedHtml && _cachePaintedHtml===_finalHtml)){ grid.innerHTML=_finalHtml; }
                 try{ window.__sfRenderHtmlCache={ key:_wkey, at:Date.now(), html:_finalHtml }; }catch(_){}   // ⚡ 다음 재진입 즉시표시용 캐시
                 wireBar();
                 // 🏷 [디자인 통일: 환자뷰와 동일] 일반 유형/기간 필터줄은 숨기고 모달리티 칩으로 일원화
@@ -11863,6 +11904,10 @@
             const _btLabels=window.__amBtypeLabel||{};
             const _btSel = _canEdit ? ('<div style="display:flex;flex-direction:column;gap:2px;"><label style="font-size:10px;color:#94a3b8;">카테고리(유형)</label><select id="mci-business_type" style="padding:6px 8px;border:1px solid #e5e7eb;border-radius:6px;font-size:12px;">'
                 + Object.keys(_btLabels).map(k=>'<option value="'+k+'" '+(m.business_type===k?'selected':'')+'>'+F(_btLabels[k])+'</option>').join('') + '</select></div>') : _fld('','카테고리(유형)',_bt);
+            // 🏷 KICC 가맹점 MID — 규제업종이거나 이미 MID가 있으면 노출(관리자는 수정·해제 가능)
+            const _kiccTypes=['dental_lab','dental_clinic','medical','pharmacy','medical_wholesale'];
+            const _showMid = (_kiccTypes.indexOf(m.business_type)>=0) || (m.mid && m.mid!=='');
+            const _midField = _showMid ? _fld('mci-mid','KICC 가맹점 MID', m.mid, '발급 MID (비우면 결제차단·재심사)') : '';
             const memberCard='<div style="background:#f8fafc;border:1px solid var(--border-color);border-radius:12px;padding:12px 14px;margin-bottom:14px;">'
                 +'<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;"><div style="font-weight:800;font-size:15px;">'+F(m.bizName||m.name)+' <span style="font-size:11px;color:#64748b;font-weight:500;">ID '+F(m.name)+'</span></div>'+(_canEdit?'<span style="font-size:10px;color:#0f2f52;background:#eff6ff;padding:2px 8px;border-radius:20px;font-weight:700;">관리자 수정 가능</span>':'')+'</div>'
                 +'<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px 14px;">'
@@ -11879,9 +11924,11 @@
                 + _fld('mci-biz_industry','업태',m.biz_industry,'예: 제조, 도소매, 서비스')
                 + _fld('mci-biz_item','종목',m.biz_item,'예: 치과기공, 의료기기')
                 + _fld('mci-tax_email','세금계산서 이메일',m.tax_email,'계산서 수신 이메일')
+                + _midField
                 +'</div>'
+                +((_canEdit && _showMid)?'<div style="font-size:10px;color:#94a3b8;margin-top:6px;line-height:1.5;">※ KICC 발급 MID를 잘못 입력했으면 값을 고쳐 저장하세요. <b>비우고 저장하면</b> 해당 가맹점은 결제가 차단되고 심사 대기로 돌아갑니다.</div>':'')
                 +(_canEdit?('<div style="text-align:right;margin-top:8px;"><button onclick="_mcSaveMemberInfo(\''+String(m.name).replace(/\x27/g,"\\x27")+'\')" style="background:linear-gradient(135deg,#22446b,#0b2b4b);color:#fff;border:0;border-radius:8px;padding:7px 16px;font-size:12px;font-weight:800;cursor:pointer;">회원정보 저장</button></div>'):'')
-                +'<div style="font-size:11px;color:#94a3b8;margin-top:6px;">가입일 '+((m.joined_at||'').replace('T',' ').slice(0,16)||'-')+' · 승인 '+F(m.approval_status)+(m.storeNames?(' · 상점 '+F(m.storeNames)):'')+'</div>'
+                +'<div style="font-size:11px;color:#94a3b8;margin-top:6px;">가입일 '+((m.joined_at||'').replace('T',' ').slice(0,16)||'-')+' · 승인 '+F(m.approval_status)+(m.mid?(' · MID '+F(m.mid)+(m.mid_issued_at?(' ('+String(m.mid_issued_at).replace('T',' ').slice(0,16)+')'):'')):'')+(m.storeNames?(' · 상점 '+F(m.storeNames)):'')+'</div>'
                 +'<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:1px dashed var(--border-color);font-size:11px;font-weight:700;">'
                 +'<span style="background:#eff6ff;color:#0f2f52;padding:4px 10px;border-radius:8px;">판매 '+(m.sellOrders||0)+'건 · '+_won(m.sellSales)+'</span>'
                 +'<span style="background:#fff7ed;color:#b45309;padding:4px 10px;border-radius:8px;">미정산 '+_won(m.sellUnsettled)+'</span>'
@@ -11904,14 +11951,24 @@
                 const info={ biz_company:g('mci-biz_company'), biz_ceo:g('mci-biz_ceo'), biz_addr:g('mci-biz_addr'),
                     postal_code:g('mci-postal_code'), office_phone:g('mci-office_phone'), phone:g('mci-phone'),
                     email:g('mci-email'), license_no:g('mci-license_no'), biz_no:g('mci-biz_no'), business_type:g('mci-business_type'),
-                    biz_industry:g('mci-biz_industry'), biz_item:g('mci-biz_item'), tax_email:g('mci-tax_email') };
+                    biz_industry:g('mci-biz_industry'), biz_item:g('mci-biz_item'), tax_email:g('mci-tax_email'),
+                    mid:g('mci-mid') };   // 🏷 MID 포함(필드 없으면 undefined→제외). 빈값='해제', 유효값='발급완료'
                 Object.keys(info).forEach(k=>{ if(info[k]===undefined) delete info[k]; });
+                // ⚠️ MID 해제(기존값 있음→빈값)는 결제 차단 + 재심사 → 확인
+                if(Object.prototype.hasOwnProperty.call(info,'mid') && info.mid==='' && m.mid && m.mid!==''){
+                    if(!confirm('MID를 비우면 '+(m.bizName||mname)+' 가맹점은 결제가 차단되고 심사 대기로 돌아갑니다.\n계속할까요?')) return;
+                }
                 try{
                     const r=await fetch(`${API_URL}/api/admin/members/${encodeURIComponent(mname)}/info`, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(info) });
                     const d=await r.json().catch(()=>({}));
                     if(!r.ok||!d.success){ showToast(d.error||'저장 실패'); return; }
+                    const _hadMid = !!(m.mid && m.mid!=='');
                     Object.assign(m, info); if(info.biz_company||info.biz_ceo) m.bizName=info.biz_company||info.biz_ceo||m.bizName;
-                    showToast('✅ 회원정보를 저장했습니다.'); render();
+                    if(Object.prototype.hasOwnProperty.call(info,'mid')){   // 발급시각 로컬 반영(신규발급=지금 / 해제=비움 / 수정=기존 유지)
+                        if(info.mid==='') m.mid_issued_at='';
+                        else if(!_hadMid) m.mid_issued_at=new Date().toISOString();
+                    }
+                    showToast(Object.prototype.hasOwnProperty.call(info,'mid') ? (info.mid==='' ? '✅ MID를 해제했습니다(결제 차단·재심사).' : '✅ 회원정보/MID를 저장했습니다.') : '✅ 회원정보를 저장했습니다.'); render();
                     if(window.loadAdminMembers) try{ loadAdminMembers(); }catch(_){}
                 }catch(e){ showToast('오류: '+(e.message||e)); }
             };
@@ -21148,7 +21205,7 @@ pdfjsScript,
             { k:['안녕','하이','hi','hello','ㅎㅇ','반가','처음','시작'], a:'안녕하세요! 😊 무엇이든 편하게 물어봐 주세요. 아래처럼 입력하시면 바로 안내해 드려요.\n• "회원가입" · "충전" · "출금/정산"\n• "상점 만들기" · "상품 등록" · "대문 이미지"\n• "상품 구매/결제" · "주문 상태" · "배송조회" · "구매확정" · "환불"\n• "기공소 의뢰서" · "리메이크/리페어" · "거래내역" · "채팅 알림"\n• 또는 "기능" 이라고 입력하면 전체 목록을 보여드려요.' },
             { k:['기능','메뉴','목록','도움말','help','뭐할','무엇을','사용법','이용방법'], a:'📖 이용 가이드 — 궁금한 항목을 입력해 주세요.\n1) 회원가입/로그인  2) 충전  3) 출금/정산\n4) 상점 만들기  5) 상품 등록(카드 미리보기)  6) 대문 이미지 편집\n7) 상품 구매/결제  8) 주문 상태(상단 고정 카드)  9) 배송/배송조회\n10) 구매확정  11) 환불  12) 기공소 의뢰서(간편/상세/PDF)\n13) 리메이크/리페어  14) 주문 관리(판매자)  15) 구매 목록  16) 매출·정산  17) 채팅/알림\n예) "출금 방법 알려줘"' },
             { k:['회원','가입','로그인','계정','비밀번호'], a:'👤 회원가입/로그인: 가입 시 실명·은행·계좌를 입력하면 정산 지급과 세금계산서에 자동 반영됩니다. 사업자 회원은 사업자등록증·자격증 사진을 함께 올릴 수 있어요(모바일은 그 자리에서 촬영 가능). 가입 직후에는 공유폴더 백업 서비스를 위한 결제 카드 등록(선택)을 안내해 드려요(지금 청구되지 않습니다 · 나중에 지갑에서도 가능).' },
-            { k:['가맹점','심사','mid','가입완료','사업자등록증','자격증','결제제한','심사중','승인대기'], a:'🏷 가맹점 심사(MID 발급): 기공소 등 사업자 회원은 가입 시 사업자등록증·자격증 사진을 올릴 수 있어요(모바일은 바로 촬영). 가입 후 바로 로그인·이용이 가능하지만, 신한카드 결제대행(KICC) 가맹점 심사와 MID 발급이 끝나기 전까지는 결제(판매 대금 수취)만 제한됩니다. 관리자가 KICC에서 받은 MID를 입력하면 가입이 완료되어 결제가 열려요. (관리자: "가맹점 심사·MID 발급" 화면에서 회원별 심사 PDF 다운로드 · MID 입력 · 신규 가입자 자동 이메일 발송을 설정할 수 있습니다.)' },
+            { k:['가맹점','심사','mid','가입완료','사업자등록증','자격증','결제제한','심사중','승인대기'], a:'🏷 가맹점 심사(MID 발급): 기공소 등 사업자 회원은 가입 시 사업자등록증·자격증 사진을 올릴 수 있어요(모바일은 바로 촬영). 가입 후 바로 로그인·이용이 가능하지만, 신한카드 결제대행(KICC) 가맹점 심사와 MID 발급이 끝나기 전까지는 결제(판매 대금 수취)만 제한됩니다. 관리자가 KICC에서 받은 MID를 입력하면 가입이 완료되어 결제가 열려요. (관리자: "가맹점 심사·MID 발급" 화면에서 회원별 심사 PDF 다운로드 · MID 입력 · 신규 가입자 자동 이메일 발송을 설정할 수 있습니다.) MID를 잘못 입력했으면 관리자 회원 목록에서 해당 회원을 열어(회원 정보 보기) "KICC 가맹점 MID" 값을 고쳐 저장하면 됩니다. 값을 비우고 저장하면 그 가맹점은 결제가 다시 차단되고 심사 대기로 돌아갑니다.' },
             { k:['충전','입금','잔액','결제수단'], a:'💳 결제: 모든 결제는 카드로 진행됩니다(잔액·충전 기능은 종료). 카드 결제는 결제창에서 안전하게 진행되며 카드 정보는 서버에 저장되지 않아요. 정기 결제용 카드는 "내 지갑 > 결제 관리"에서 한 번 등록하면 다음부터 자동 결제됩니다.' },
             { k:['출금','정산','인출','정산지급','자동지급','계좌지급'], a:'🏦 정산 지급: 판매 대금은 구매확정 후 정산예정일(구매확정+3영업일 또는 배송완료+5영업일 중 빠른 날)이 되면 수수료(2.7%)를 제외한 금액이 가입 시 등록한 은행 계좌로 자동 입금됩니다. 별도 출금 신청이 필요 없어요. 지급 내역은 지갑의 거래/정산 내역에서 확인할 수 있습니다.' },
             { k:['카드등록','카드 등록','결제카드','카드 추가','카드없음','카드 안내','결제수단 등록'], a:'💳 카드 등록: 로그인하면 결제 카드 등록 안내가 떠요. [카드 등록하기]를 누르고 카드사 인증 창에서 카드 정보를 입력하면 끝! 등록만 하는 것이라 지금 청구되지 않아요. 나중에 하셔도 되고, 언제든 "내 지갑 ▸ + 카드 등록"에서 등록할 수 있습니다. 카드 정보는 서버에 저장되지 않고 카드사(PG)에서 안전하게 관리됩니다.' },

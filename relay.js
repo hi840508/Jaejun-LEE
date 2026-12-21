@@ -6410,6 +6410,7 @@ app.get('/api/admin/members/:name/clinics', (req, res) => {
     db.get(`SELECT u.name, IFNULL(u.business_type,'individual') business_type, u.realname, u.phone, u.office_phone, u.postal_code, u.email, u.shipping_address,
                    u.biz_no, u.biz_company, u.biz_ceo, u.biz_addr, u.biz_industry, u.biz_item, u.tax_email,
                    u.bank, u.account, IFNULL(u.balance,0) balance, u.license_no, IFNULL(u.approval_status,'approved') approval_status,
+                   u.mid, u.mid_issued_at,
                    u.terms_agreed_at, u.privacy_agreed_at, u.partner_clinics,
                    (SELECT GROUP_CONCAT(s.name, ', ') FROM stores s WHERE s.owner=u.name) storeNames,
                    (SELECT COUNT(*) FROM stores s WHERE s.owner=u.name) storeCount,
@@ -6438,6 +6439,7 @@ app.get('/api/admin/members/:name/clinics', (req, res) => {
                     biz_no: row.biz_no || '', biz_company: row.biz_company || '', biz_ceo: row.biz_ceo || '', biz_addr: row.biz_addr || '',
                     biz_industry: row.biz_industry || '', biz_item: row.biz_item || '', tax_email: row.tax_email || '',
                     bank: row.bank || '', account: row.account || '', balance: row.balance || 0, license_no: row.license_no || '',
+                    mid: row.mid || '', mid_issued_at: row.mid_issued_at || '',
                     approval_status: row.approval_status, joined_at: row.terms_agreed_at || row.privacy_agreed_at || '',
                     storeNames: row.storeNames || '', storeCount: row.storeCount || 0,
                     sellOrders: row.sellOrders || 0, sellSales: row.sellSales || 0, sellUnsettled: row.sellUnsettled || 0,
@@ -6482,14 +6484,31 @@ app.post('/api/admin/members/:name/info', (req, res) => {
     };
     const sets = [], params = [];
     Object.keys(map).forEach(col => { if (b[map[col]] != null) { sets.push(col + '=?'); params.push(String(b[map[col]]).trim()); } });
-    if (!sets.length) return res.status(400).json({ error: '수정할 항목이 없습니다.' });
-    db.get(`SELECT name FROM users WHERE name=?`, [target], (e, row) => {
+    // 🏷 MID는 별도 검증·관리(발급 수정 가능). 빈 문자열='해제'(재심사·결제차단), 유효값='발급완료'(승인·결제개방).
+    const midProvided = Object.prototype.hasOwnProperty.call(b, 'mid');
+    const midVal = midProvided ? String(b.mid || '').trim() : null;
+    if (midProvided && midVal !== '' && !/^[A-Za-z0-9_\-]{3,40}$/.test(midVal)) {
+        return res.status(400).json({ error: 'MID 형식이 올바르지 않습니다. (영문·숫자·_- 3~40자)' });
+    }
+    if (!sets.length && !midProvided) return res.status(400).json({ error: '수정할 항목이 없습니다.' });
+    db.get(`SELECT name, mid, mid_issued_at FROM users WHERE name=?`, [target], (e, row) => {
         if (e) return res.status(500).json({ error: e.message });
         if (!row) return res.status(404).json({ error: '회원이 없습니다.' });
+        if (midProvided) {
+            if (midVal === '') {
+                // 해제 — 결제 차단 + 심사 큐로 복귀(approval_status는 보존)
+                sets.push('mid=NULL'); sets.push('mid_issued_at=NULL');
+            } else {
+                sets.push('mid=?'); params.push(midVal);
+                // 최초 발급 시각만 기록(수정 시 기존 발급시각 보존)
+                if (!row.mid) { sets.push('mid_issued_at=?'); params.push(new Date().toISOString()); }
+                sets.push("approval_status='approved'");
+            }
+        }
         params.push(target);
         db.run(`UPDATE users SET ${sets.join(', ')} WHERE name=?`, params, function (ue) {
             if (ue) return res.status(500).json({ error: ue.message });
-            res.json({ success: true, updated: sets.length });
+            res.json({ success: true, updated: sets.length, mid: midProvided ? (midVal || null) : undefined });
         });
     });
 });
