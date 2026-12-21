@@ -96,6 +96,9 @@ app.get('/', (req, res) => { res.set('Cache-Control', 'no-cache, no-store, must-
 // ===================== #10/#11: RAYCloud 외부 공유 링크(실제·14일 만료) + 이메일 발송 =====================
 let nodemailer = null;
 try { nodemailer = require('nodemailer'); } catch (e) { console.warn("⚠️ nodemailer 미설치 — 이메일 발송 기능을 쓰려면 'npm install nodemailer' 하세요."); }
+// 📄 PDF 생성(KICC 가맹점 심사표) — 옵셔널. 없으면 PDF/자동메일 비활성 + 설치 안내. ('npm install pdfkit')
+let PDFDocument = null;
+try { PDFDocument = require('pdfkit'); } catch (e) { console.warn("⚠️ pdfkit 미설치 — 가맹점 심사 PDF 기능을 쓰려면 'npm install pdfkit' 하세요."); }
 
 const SHARE_TTL_MS = 14 * 24 * 60 * 60 * 1000; // 14일
 function _shareBaseUrl(req) {
@@ -993,7 +996,7 @@ function initTables() {
         db.run(`ALTER TABLE users ADD COLUMN email TEXT`, () => {});
         db.run(`ALTER TABLE users ADD COLUMN business_type TEXT DEFAULT 'individual'`, () => {});
         // 🚀 [v8+] 자격증 + 승인 워크플로우
-        db.run(`ALTER TABLE users ADD COLUMN license_doc TEXT`, () => {});       // (구) base64 자격증 이미지 — 미사용
+        db.run(`ALTER TABLE users ADD COLUMN license_doc TEXT`, () => {});       // 📷 자격증(면허증) 사본 이미지 URL (가입 시 업로드) — (구) base64 호환
         db.run(`ALTER TABLE users ADD COLUMN license_no TEXT`, () => {});        // 면허(자격) 번호 — 이미지 업로드 대체
         db.run(`ALTER TABLE users ADD COLUMN approval_status TEXT DEFAULT 'approved'`, () => {});  // approved | pending | rejected
         db.run(`ALTER TABLE users ADD COLUMN approval_note TEXT`, () => {});      // 승인/거절 사유
@@ -1007,6 +1010,14 @@ function initTables() {
         db.run(`ALTER TABLE users ADD COLUMN biz_industry TEXT`, () => {});   // 업태
         db.run(`ALTER TABLE users ADD COLUMN biz_item TEXT`, () => {});       // 종목
         db.run(`ALTER TABLE users ADD COLUMN tax_email TEXT`, () => {});      // 세금계산서 수신 이메일
+        db.run(`ALTER TABLE users ADD COLUMN biz_doc TEXT`, () => {});        // 📷 사업자등록증 사본 이미지 URL (가입 시 업로드)
+        // 💳 [KICC 서브몰] 가맹점별 MID — 관리자가 KICC 발급 MID를 입력하면 가입완료(결제 가능)
+        db.run(`ALTER TABLE users ADD COLUMN mid TEXT`, () => {});            // KICC가 발급한 가맹점(서브몰) MID
+        db.run(`ALTER TABLE users ADD COLUMN mid_issued_at TEXT`, () => {});  // MID 입력(가입완료) 시각
+        db.run(`ALTER TABLE users ADD COLUMN review_mailed INTEGER DEFAULT 0`, () => {}); // 📧 KICC 심사 PDF 자동발송 완료 플래그(중복발송 방지)
+        db.run(`ALTER TABLE users ADD COLUMN created_at TEXT`, () => {});     // 가입 시각(ISO) — 심사 PDF·신규목록 정렬용
+        // 💳 [회귀방지 마이그레이션] 이번 배포 이전 가입자(created_at 없음)는 결제가 막히지 않도록 MID를 'LEGACY'로 채움(심사 대상 제외). 신규 가입만 MID 심사 대상.
+        db.run(`UPDATE users SET mid='LEGACY', mid_issued_at=COALESCE(mid_issued_at, datetime('now')) WHERE IFNULL(mid,'')='' AND IFNULL(created_at,'')='' AND IFNULL(business_type,'individual') IN ('dental_lab','dental_clinic','medical','pharmacy','medical_wholesale')`, () => {});
         db.run(`ALTER TABLE users ADD COLUMN reset_otp TEXT`, () => {});
         db.run(`ALTER TABLE users ADD COLUMN reset_otp_expiry INTEGER`, () => {});
         db.run(`ALTER TABLE users ADD COLUMN reset_otp_used INTEGER DEFAULT 0`, () => {});
@@ -1098,6 +1109,15 @@ function initTables() {
             db.run(`INSERT OR IGNORE INTO settings (key, value) VALUES ('pg_provider', 'mock')`, () => {});   // mock | kicc
             db.run(`INSERT OR IGNORE INTO settings (key, value) VALUES ('kicc_mode', 'test')`, () => {});    // test | live
             db.run(`INSERT OR IGNORE INTO settings (key, value) VALUES ('kicc_mid', '')`, () => {});         // KICC 상점(가맹점) ID
+            // 📧 [KICC 가맹점 심사 자동메일] 신규 가입 회원 심사 PDF를 설정 이메일로 주기 발송. ⚠ 앱 비밀번호는 env(KICC_MAIL_PASS) 우선, 없으면 아래 설정값(런타임 DB에만 저장).
+            db.run(`INSERT OR IGNORE INTO settings (key, value) VALUES ('kicc_mail_enabled', '0')`, () => {});       // 0|1 자동발송 on/off
+            db.run(`INSERT OR IGNORE INTO settings (key, value) VALUES ('kicc_mail_interval_min', '60')`, () => {});// 발송 주기(분) — 기본 60분(1시간)
+            db.run(`INSERT OR IGNORE INTO settings (key, value) VALUES ('kicc_mail_to', '')`, () => {});            // 수신: KICC 심사 담당 이메일
+            db.run(`INSERT OR IGNORE INTO settings (key, value) VALUES ('kicc_mail_from', '')`, () => {});          // 발신 Gmail 주소
+            db.run(`INSERT OR IGNORE INTO settings (key, value) VALUES ('kicc_mail_pass', '')`, () => {});          // 발신 앱 비밀번호(env KICC_MAIL_PASS 우선)
+            db.run(`INSERT OR IGNORE INTO settings (key, value) VALUES ('kicc_mail_host', 'smtp.gmail.com')`, () => {});
+            db.run(`INSERT OR IGNORE INTO settings (key, value) VALUES ('kicc_mail_port', '465')`, () => {});
+            db.run(`INSERT OR IGNORE INTO settings (key, value) VALUES ('kicc_mail_last_sent', '')`, () => {});     // 마지막 발송 시각(ISO)
             // 💸 [정산 자동지급] 정산예정일 도래 시 판매자 등록계좌로 자동 지급할지 여부 — ⚠ 기본 OFF('0'). 관리자가 켜야 자동 집행.
             db.run(`INSERT OR IGNORE INTO settings (key, value) VALUES ('auto_payout_enabled', '0')`, () => {});
             // 🏦 [펌뱅킹/오픈뱅킹] 실 계좌이체 공급자 — mock(기록만) | openbanking(금결원 오픈뱅킹) | firmbanking(은행 펌뱅킹). 기본 mock.
@@ -1551,7 +1571,10 @@ app.post('/api/pg/prepare', (req, res) => {
             if (e || !ord) return res.status(404).json({ error: '주문을 찾을 수 없습니다.' });
             if (ord.buyer !== me) return res.status(403).json({ error: '본인 주문만 결제할 수 있습니다.' });
             if (!['awaiting_payment', 'pending'].includes(ord.status)) return res.status(409).json({ error: '결제 가능 상태가 아닙니다.' });
-            proceed(Math.floor(ord.amount || 0), ord.seller, ord.pName || '주문결제');
+            _requireSellerMid(ord.seller, (blocked) => {   // 💳 가맹점 MID 게이트
+                if (blocked) return res.status(409).json({ error: blocked });
+                proceed(Math.floor(ord.amount || 0), ord.seller, ord.pName || '주문결제');
+            });
         });
     } else {
         proceed(Math.floor(Number(req.body.amount) || 0), null, (req.body.goodsName || (payMethodTypeCode === '81' ? '정기결제 등록' : '결제')));
@@ -2473,15 +2496,33 @@ app.post('/api/auth/register', (req, res) => {
         if(partnerClinics.some(c => !c.name && c.phone)) return res.status(400).json({ error: '입력한 거래처의 이름을 입력해 주세요.' });
         // 최소 개수 요건 없음(선택)
     }
-    const approvalStatus = needsApproval ? 'pending' : 'approved';
-    const privacyAgreedAt = new Date().toISOString();   // 동의 시각 기록(보관 근거)
-    const termsAgreedAt = new Date().toISOString();      // 📜 이용약관 동의 시각
+    // 💳 [KICC 가맹점 심사] 규제 업종(기공소 등)도 로그인은 허용 — 가입 즉시 approved로 두되 mid=null(심사중). MID 발급 전까지 '결제'만 제한.
+    const approvalStatus = 'approved';
+    const nowIso = new Date().toISOString();
+    const privacyAgreedAt = nowIso;   // 동의 시각 기록(보관 근거)
+    const termsAgreedAt = nowIso;      // 📜 이용약관 동의 시각
 
     // 💳 (선택) 카드 비밀번호 4자리 — 실 PG 대비 저장만(현재 미검증). 형식 안 맞으면 저장 안 함.
     const cardPwRaw = _digits(req.body.card_pw || ''); const cardPw = /^\d{4}$/.test(cardPwRaw) ? cardPwRaw : null;
+    // 📷 인증서 이미지(사업자등록증·자격증) — base64(dataURL) → 로컬 디스크 저장, URL만 DB에 기록. 실패/형식오류는 무시(선택 항목).
+    const _saveRegDoc = (b64, fname, kind) => {
+        if(!b64) return null;
+        try{
+            const buf = Buffer.from(String(b64).replace(/^data:[^,]*,/, ''), 'base64');
+            if(!buf.length) return null;
+            if(buf.length > 20 * 1024 * 1024) return null;   // 20MB 초과 무시
+            let ext = path.extname(String(fname || '')).slice(0, 12).replace(/[^.\w]/g, '').toLowerCase();
+            if(!/^\.(jpe?g|png|webp|gif|bmp|heic|heif|pdf)$/.test(ext)) ext = '.jpg';
+            const safe = 'regdoc_' + kind + '_' + Date.now() + '_' + crypto.randomBytes(6).toString('hex') + ext;
+            fs.writeFileSync(path.join(CHAT_UPLOAD_DIR, safe), buf);
+            return _shareBaseUrl(req) + '/chat-files/' + safe;
+        }catch(e){ console.warn('가입 인증서 저장 실패:', e && e.message); return null; }
+    };
+    const licenseDocUrl = _saveRegDoc(req.body.license_doc_b64, req.body.license_doc_name, 'lic');
+    const bizDocUrl = _saveRegDoc(req.body.biz_doc_b64, req.body.biz_doc_name, 'biz');
     // ⛔ 가입 축하금(10,000원) 정책 폐지 — 모든 신규 계정은 잔액 0으로 시작.
-    db.run(`INSERT INTO users (name, password, realname, bank, account, balance, phone, email, shipping_address, business_type, license_no, approval_status, privacy_agreed_at, terms_agreed_at, biz_no, biz_company, biz_ceo, biz_addr, biz_industry, biz_item, tax_email, card_pw, partner_clinics) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [name, hashPassword(password), realname, bank, account, 0, phone || '', email || '', shipping_address || '', business_type || 'individual', license_no || null, approvalStatus, privacyAgreedAt, termsAgreedAt, biz_no, biz_company, biz_ceo, biz_addr, biz_industry, biz_item, tax_email, cardPw, JSON.stringify(partnerClinics)], (err) => {
+    db.run(`INSERT INTO users (name, password, realname, bank, account, balance, phone, email, shipping_address, business_type, license_no, approval_status, privacy_agreed_at, terms_agreed_at, biz_no, biz_company, biz_ceo, biz_addr, biz_industry, biz_item, tax_email, card_pw, partner_clinics, license_doc, biz_doc, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [name, hashPassword(password), realname, bank, account, 0, phone || '', email || '', shipping_address || '', business_type || 'individual', license_no || null, approvalStatus, privacyAgreedAt, termsAgreedAt, biz_no, biz_company, biz_ceo, biz_addr, biz_industry, biz_item, tax_email, cardPw, JSON.stringify(partnerClinics), licenseDocUrl, bizDocUrl, nowIso], (err) => {
         if (err) return res.status(500).json({ error: "회원 ID 중복 또는 생성 에러" });
         try { _syncClinicsOnRegister(name); } catch (_) {}   // 🏥 다른 회원이 거래처로 적어둔 이 회원의 정보를 실제 가입정보로 업데이트+연결
         try { _autoFriendOnRegister(name); } catch (_) {}    // 🤝 이 회원을 거래처로 등록해 둔 상점/회원과 자동 친구 연결(미가입 거래처가 가입한 케이스)
@@ -2492,17 +2533,27 @@ app.post('/api/auth/register', (req, res) => {
             approval_status: approvalStatus,
             balance: 0,
             profilePic: null,
-            needsApproval,
-            token: needsApproval ? null : issueToken(name),
+            needsApproval: false,                 // 로그인 차단 안 함(심사 중에도 이용 가능, 결제만 제한)
+            merchant_review: needsApproval,       // 💳 KICC 가맹점 심사 대상 여부 — 클라이언트가 '심사중/결제제한' 안내
+            mid: null,
+            token: issueToken(name),              // 가입 즉시 로그인
             isAdmin: isAdminName(name)
         });
     });
 });
 
-// 🚀 [v8+] Admin: 가입 승인 대기 회원 목록
+// 🚀 [v8+ / KICC] Admin: 가맹점 심사(MID 발급 대기) 회원 목록 — 규제 업종 & MID 미발급 & 미반려(+구버전 pending 호환)
 app.get('/api/admin/pending-users', (req, res) => {
     if(!requireAdmin(req,res)) return;
-    db.all(`SELECT name, realname, business_type, phone, email, license_no, license_doc, approval_status, approval_note FROM users WHERE approval_status = 'pending' ORDER BY name`, [], (err, rows) => {
+    const reg = ['dental_lab','dental_clinic','medical','pharmacy','medical_wholesale'];
+    const ph = reg.map(()=>'?').join(',');
+    db.all(`SELECT name, realname, business_type, phone, email, license_no, license_doc, biz_doc,
+                   biz_no, biz_company, biz_ceo, biz_addr, biz_industry, biz_item, bank, account,
+                   shipping_address, mid, created_at, review_mailed, approval_status, approval_note
+            FROM users
+            WHERE ( (business_type IN (${ph}) AND IFNULL(mid,'')='' AND IFNULL(approval_status,'approved') != 'rejected')
+                    OR approval_status = 'pending' )
+            ORDER BY IFNULL(created_at,'') DESC, name`, reg, (err, rows) => {
         if(err) return res.status(500).json({ error: err.message });
         res.json(rows || []);
     });
@@ -2520,6 +2571,241 @@ app.post('/api/admin/approve-user', (req, res) => {
         res.json({ success: true, decision });
     });
 });
+
+// ============================================================================================
+// 📄💳 [KICC 가맹점 심사] 회원 심사 PDF(사업자등록증·자격증 포함) + MID 발급(가입완료) + 심사 PDF 자동 이메일
+// ============================================================================================
+const KICC_REG_TYPES = ['dental_lab','dental_clinic','medical','pharmacy','medical_wholesale'];
+function _setSetting(k, v){ db.run(`INSERT OR IGNORE INTO settings (key,value) VALUES (?, '')`, [k], () => { db.run(`UPDATE settings SET value=? WHERE key=?`, [String(v), k]); }); }
+
+// 🔤 한글 폰트(나눔고딕·OFL) 자동 확보 — 서버 디스크에 1회 캐시(배포로 파일 안 보내도 됨)
+const _KR_FONT_PATH = path.join(__dirname, '_nanumgothic.ttf');
+let _krFontReady = (() => { try { return fs.existsSync(_KR_FONT_PATH) && fs.statSync(_KR_FONT_PATH).size > 50000; } catch(_) { return false; } })();
+function _ensureKrFont(cb){
+    if (_krFontReady) return cb(null, _KR_FONT_PATH);
+    let https; try { https = require('https'); } catch(e){ return cb(e); }
+    const urls = [
+        'https://github.com/google/fonts/raw/main/ofl/nanumgothic/NanumGothic-Regular.ttf',
+        'https://cdn.jsdelivr.net/gh/google/fonts/ofl/nanumgothic/NanumGothic-Regular.ttf'
+    ];
+    let idx = 0;
+    const tryOne = () => {
+        if (idx >= urls.length) return cb(new Error('한글 폰트 다운로드 실패'));
+        const url = urls[idx++];
+        const get = (u, redirs) => {
+            https.get(u, (resp) => {
+                if (resp.statusCode >= 300 && resp.statusCode < 400 && resp.headers.location && redirs < 5) { resp.resume(); return get(resp.headers.location, redirs+1); }
+                if (resp.statusCode !== 200) { resp.resume(); return tryOne(); }
+                const chunks = []; resp.on('data', d => chunks.push(d));
+                resp.on('end', () => { try { const b = Buffer.concat(chunks); if (b.length < 50000) return tryOne(); fs.writeFileSync(_KR_FONT_PATH, b); _krFontReady = true; cb(null, _KR_FONT_PATH); } catch(e){ cb(e); } });
+            }).on('error', () => tryOne());
+        };
+        get(url, 0);
+    };
+    tryOne();
+}
+// 업로드 인증서 URL → 서버 로컬 파일 경로(없으면 null). 레거시 data:URL은 호출부에서 처리.
+function _docLocalPath(url){
+    if (!url) return null;
+    try { const base = path.basename(String(url).split('?')[0]); if(!/^(regdoc_|att_)/.test(base)) return null; const p = path.join(CHAT_UPLOAD_DIR, base); return fs.existsSync(p) ? p : null; } catch(_){ return null; }
+}
+// 📄 회원 1명의 심사 PDF(Buffer) 생성 — 회원정보 표 + 사업자등록증 + 자격증 이미지
+function _buildMemberPdf(u, cb){
+    if (!PDFDocument) return cb(new Error('서버에 pdfkit 미설치 — npm install pdfkit 후 재시작'));
+    _ensureKrFont((fe, fontPath) => {
+        try {
+            const doc = new PDFDocument({ size:'A4', margin:40, info:{ Title:'KICC 가맹점 심사표 - '+(u.name||'') } });
+            const chunks = []; doc.on('data', d => chunks.push(d)); doc.on('end', () => cb(null, Buffer.concat(chunks)));
+            if (fontPath && !fe) { try { doc.registerFont('kr', fontPath); doc.font('kr'); } catch(_){} }
+            const typeLabel = { dental_lab:'치과 기공소', dental_clinic:'치과 병·의원', medical:'일반 병·의원', pharmacy:'약국', medical_wholesale:'의약 도·소매', individual:'개인', general:'일반 상점/소매' };
+            doc.fontSize(18).text('가맹점(사업자) 회원 심사 정보', { align:'center' });
+            doc.moveDown(0.3);
+            doc.fontSize(10).fillColor('#555').text('오름앤파트너스 · 신한카드 결제대행(KICC) 가맹점 심사용', { align:'center' });
+            doc.fillColor('#000').moveDown(1);
+            const rows = [
+                ['접속 ID', u.name], ['대표자/실명', u.realname], ['업체 유형', typeLabel[u.business_type]||u.business_type||''],
+                ['면허(자격) 번호', u.license_no||'-'],
+                ['사업자등록번호', u.biz_no||'-'], ['상호', u.biz_company||'-'], ['대표자명', u.biz_ceo||'-'],
+                ['사업장 주소', u.biz_addr||u.shipping_address||'-'], ['업태', u.biz_industry||'-'], ['종목', u.biz_item||'-'],
+                ['연락처', u.phone||'-'], ['이메일', u.email||'-'],
+                ['정산 은행', u.bank||'-'], ['정산 계좌', u.account||'-'],
+                ['가입일시', u.created_at ? new Date(u.created_at).toLocaleString('ko-KR') : '-'],
+                ['현재 MID', u.mid || '(미발급 — 심사 대기)'],
+            ];
+            const lx = 50, vx = 185, lw = 125; let y = doc.y;
+            doc.fontSize(11);
+            rows.forEach(kv => {
+                const k = kv[0], v = (kv[1]==null||kv[1]==='') ? '-' : String(kv[1]);
+                const vh = doc.heightOfString(v, { width: 320 });
+                const rh = Math.max(22, vh + 8);
+                doc.rect(lx, y, 500, rh).fillColor('#f3f4f6').fillAndStroke('#f3f4f6', '#dddddd');
+                doc.rect(vx-10, y, 500-(vx-10-lx), rh).fillColor('#ffffff').fillAndStroke('#ffffff', '#dddddd');
+                doc.fillColor('#111').text(k, lx+8, y+6, { width: lw-12 });
+                doc.fillColor('#111').text(v, vx, y+6, { width: 315 });
+                y += rh;
+            });
+            doc.y = y + 12;
+            const _imgPage = (title, url) => {
+                const lp = _docLocalPath(url);
+                let buf = null, isPdf = false;
+                if (lp) { if (/\.pdf$/i.test(lp)) isPdf = true; else { try { buf = fs.readFileSync(lp); } catch(_){} } }
+                else if (/^data:image\//.test(String(url||''))) { try { buf = Buffer.from(String(url).replace(/^data:[^,]*,/,''), 'base64'); } catch(_){} }
+                if (!buf && !isPdf) return;
+                doc.addPage();
+                doc.fontSize(14).fillColor('#000').text(title, { align:'center' }); doc.moveDown(0.5);
+                if (isPdf) { doc.fontSize(11).fillColor('#b45309').text('※ 원본이 PDF로 업로드되어 본 심사표에는 이미지로 포함되지 않았습니다. 업로드 원본을 별도 확인하세요.', { align:'center' }); doc.fillColor('#000'); return; }
+                try { doc.image(buf, 50, doc.y+10, { fit:[500,680], align:'center' }); } catch(e){ doc.fontSize(11).fillColor('#b91c1c').text('이미지 표시 실패: '+(e&&e.message), { align:'center' }); doc.fillColor('#000'); }
+            };
+            _imgPage('사업자등록증', u.biz_doc);
+            _imgPage('자격증(면허증)', u.license_doc);
+            doc.end();
+        } catch(e){ cb(e); }
+    });
+}
+// 📧 자동 심사메일 설정 로드(env 우선)
+function _kiccMailCfg(cb){
+    db.all(`SELECT key,value FROM settings WHERE key LIKE 'kicc_mail_%'`, [], (e, rows) => {
+        const m = {}; (rows||[]).forEach(r => m[r.key] = r.value);
+        cb({
+            enabled: String(m.kicc_mail_enabled||'0')==='1',
+            intervalMin: Math.max(5, Number(m.kicc_mail_interval_min)||60),
+            to: String(m.kicc_mail_to||'').trim(),
+            from: String(process.env.KICC_MAIL_FROM || m.kicc_mail_from || '').trim(),
+            pass: String(process.env.KICC_MAIL_PASS || m.kicc_mail_pass || ''),
+            host: String(m.kicc_mail_host||'smtp.gmail.com').trim(),
+            port: Number(m.kicc_mail_port)||465,
+            lastSent: String(m.kicc_mail_last_sent||'').trim(),
+        });
+    });
+}
+// 📧 심사 PDF 발송 — 규제업종 & MID미발급 대상. manual=true: 주기 무시 즉시, onlyNew=false: 전체 재발송
+function _kiccSendReviewMails(opts, done){
+    opts = opts || {}; done = done || function(){};
+    if (!nodemailer || !PDFDocument) return done({ ok:false, error:'서버에 nodemailer/pdfkit 미설치' });
+    _kiccMailCfg((cfg) => {
+        if (!opts.manual && !cfg.enabled) return done({ ok:false, skipped:'disabled' });
+        if (!cfg.to || !cfg.from || !cfg.pass) return done({ ok:false, error:'수신 이메일·발신 계정·앱 비밀번호 설정이 필요합니다.' });
+        const ph = KICC_REG_TYPES.map(()=>'?').join(',');
+        const onlyNew = opts.onlyNew !== false;
+        const where = `business_type IN (${ph}) AND IFNULL(mid,'')='' AND IFNULL(approval_status,'approved')!='rejected'` + (onlyNew ? ` AND IFNULL(review_mailed,0)=0` : '');
+        db.all(`SELECT * FROM users WHERE ${where} ORDER BY IFNULL(created_at,'') ASC LIMIT 50`, KICC_REG_TYPES, (e, rows) => {
+            if (e) return done({ ok:false, error:e.message });
+            if (!rows || !rows.length) { _setSetting('kicc_mail_last_sent', new Date().toISOString()); return done({ ok:true, sent:0, note:'발송 대상 없음' }); }
+            const attachments = [], names = []; let i = 0;
+            const next = () => {
+                if (i >= rows.length) return finalize();
+                const u = rows[i++];
+                _buildMemberPdf(u, (pe, buf) => { if (!pe && buf) { attachments.push({ filename:'심사_'+u.name+'.pdf', content: buf }); names.push(u.name); } next(); });
+            };
+            const finalize = () => {
+                if (!attachments.length) return done({ ok:false, error:'PDF 생성 실패(폰트/라이브러리 확인)' });
+                const transporter = nodemailer.createTransport({ host: cfg.host, port: cfg.port, secure: cfg.port===465, auth:{ user: cfg.from, pass: cfg.pass } });
+                transporter.sendMail({
+                    from: cfg.from, to: cfg.to,
+                    subject: '[오름앤파트너스] 신규 가맹점 심사 요청 '+names.length+'건 ('+new Date().toLocaleDateString('ko-KR')+')',
+                    text: '신규 가입 가맹점 '+names.length+'건의 심사 정보를 첨부합니다.\n\n대상: '+names.join(', ')+'\n\n각 PDF에 회원정보·사업자등록증·자격증이 포함되어 있습니다. 심사 후 MID를 회신해 주세요.',
+                    attachments,
+                }).then(() => {
+                    const qs = names.map(()=>'?').join(',');
+                    db.run(`UPDATE users SET review_mailed=1 WHERE name IN (${qs})`, names);
+                    _setSetting('kicc_mail_last_sent', new Date().toISOString());
+                    console.log('📧 KICC 심사메일 발송', names.length, '건 →', cfg.to);
+                    done({ ok:true, sent: names.length, names });
+                }).catch(err => { console.warn('KICC 심사메일 발송 실패:', err && err.message); done({ ok:false, error:(err&&err.message)||'메일 발송 실패(계정/앱 비밀번호 확인)' }); });
+            };
+            next();
+        });
+    });
+}
+// 💳 Admin: MID 입력 → 가입완료(결제 가능). mid 빈 값이면 해제.
+app.post('/api/admin/set-mid', (req, res) => {
+    if(!requireAdmin(req,res)) return;
+    const name = String(req.body.name||'').trim();
+    const mid = String(req.body.mid||'').trim();
+    if(!name) return res.status(400).json({ error:'회원명 누락' });
+    if(mid && !/^[A-Za-z0-9_\-]{3,40}$/.test(mid)) return res.status(400).json({ error:'MID 형식 오류(영문·숫자·_-, 3~40자).' });
+    db.run(`UPDATE users SET mid=?, mid_issued_at=?, approval_status='approved' WHERE name=?`, [mid||null, mid?new Date().toISOString():null, name], function(err){
+        if(err) return res.status(500).json({ error: err.message });
+        if(this.changes===0) return res.status(404).json({ error:'회원을 찾을 수 없음' });
+        res.json({ success:true, name, mid: mid||'' });
+    });
+});
+// 📄 Admin: 회원 심사 PDF 다운로드(헤더 인증 — 클라이언트 fetch→blob)
+app.get('/api/admin/member-pdf/:name', (req, res) => {
+    if(!requireAdmin(req,res)) return;
+    const name = String(req.params.name||'').trim();
+    db.get(`SELECT * FROM users WHERE name=?`, [name], (e, u) => {
+        if(e) return res.status(500).json({ error:e.message });
+        if(!u) return res.status(404).json({ error:'회원을 찾을 수 없음' });
+        _buildMemberPdf(u, (pe, buf) => {
+            if(pe || !buf) return res.status(500).json({ error:(pe&&pe.message)||'PDF 생성 실패' });
+            res.setHeader('Content-Type','application/pdf');
+            res.setHeader('Content-Disposition','attachment; filename="member_'+encodeURIComponent(name)+'.pdf"');
+            res.send(buf);
+        });
+    });
+});
+// 📧 Admin: 자동 심사메일 설정 조회(비밀번호는 설정여부만 노출)
+app.get('/api/admin/kicc-mail-config', (req, res) => {
+    if(!requireAdmin(req,res)) return;
+    db.all(`SELECT key,value FROM settings WHERE key LIKE 'kicc_mail_%'`, [], (e, rows) => {
+        if(e) return res.status(500).json({ error:e.message });
+        const m = {}; (rows||[]).forEach(r => m[r.key]=r.value);
+        res.json({
+            enabled: String(m.kicc_mail_enabled||'0')==='1',
+            interval_min: Number(m.kicc_mail_interval_min)||60,
+            to: m.kicc_mail_to||'',
+            from: String(process.env.KICC_MAIL_FROM||m.kicc_mail_from||''),
+            host: m.kicc_mail_host||'smtp.gmail.com',
+            port: Number(m.kicc_mail_port)||465,
+            pass_set: !!(process.env.KICC_MAIL_PASS || m.kicc_mail_pass),
+            pass_env: !!process.env.KICC_MAIL_PASS,
+            last_sent: m.kicc_mail_last_sent||'',
+            pdfkit: !!PDFDocument, nodemailer: !!nodemailer
+        });
+    });
+});
+// 📧 Admin: 자동 심사메일 설정 저장
+app.post('/api/admin/kicc-mail-config', (req, res) => {
+    if(!requireAdmin(req,res)) return;
+    const b = req.body || {};
+    if(b.enabled!==undefined) _setSetting('kicc_mail_enabled', b.enabled?'1':'0');
+    if(b.interval_min!==undefined) _setSetting('kicc_mail_interval_min', String(Math.max(5, Number(b.interval_min)||60)));
+    if(b.to!==undefined) _setSetting('kicc_mail_to', String(b.to||'').trim());
+    if(b.from!==undefined) _setSetting('kicc_mail_from', String(b.from||'').trim());
+    if(b.host!==undefined) _setSetting('kicc_mail_host', String(b.host||'smtp.gmail.com').trim());
+    if(b.port!==undefined) _setSetting('kicc_mail_port', String(Number(b.port)||465));
+    if(b.pass) _setSetting('kicc_mail_pass', String(b.pass));   // 빈 값이면 기존 유지
+    res.json({ success:true });
+});
+// 📧 Admin: 지금 발송(수동). all=true면 전체 재발송(미발송만이 아님)
+app.post('/api/admin/kicc-mail-send-now', (req, res) => {
+    if(!requireAdmin(req,res)) return;
+    _kiccSendReviewMails({ manual:true, onlyNew: !(req.body && req.body.all) }, (r) => res.json(r));
+});
+// ⏱ 심사메일 자동 발송 스케줄러 — 5분마다 체크, 설정 간격 경과 시 발송
+function _kiccMailSweep(){
+    try {
+        if (!nodemailer || !PDFDocument) return;
+        _kiccMailCfg((cfg) => {
+            if (!cfg.enabled || !cfg.to || !cfg.from || !cfg.pass) return;
+            const last = cfg.lastSent ? Date.parse(cfg.lastSent) : 0;
+            if (Date.now() - (last||0) < cfg.intervalMin * 60 * 1000) return;
+            _kiccSendReviewMails({ manual:false }, () => {});
+        });
+    } catch(_){}
+}
+setTimeout(_kiccMailSweep, 90 * 1000);
+setInterval(_kiccMailSweep, 5 * 60 * 1000);
+// 💳 판매자(가맹점) MID 게이트 — 규제업종 판매자가 MID 미발급이면 결제 차단 메시지 반환(없으면 null)
+function _requireSellerMid(seller, cb){
+    if (!seller) return cb(null);
+    db.get(`SELECT business_type, IFNULL(mid,'') mid FROM users WHERE name=?`, [seller], (e, s) => {
+        if (e || !s) return cb(null);
+        if (KICC_REG_TYPES.includes(s.business_type) && !s.mid) return cb('판매자(가맹점)의 KICC 심사·MID 발급이 아직 완료되지 않아 결제할 수 없습니다. 가맹점 승인 후 다시 시도해 주세요.');
+        cb(null);
+    });
+}
 
 app.post('/api/user/update', (req, res) => {
     const me = requireUser(req, res); if (!me) return;
@@ -4334,12 +4620,7 @@ app.post('/api/product/submit-order', (req, res) => {
         if (pe) return res.status(500).json({ error: pe.message });
         let amount = Number(req.body.amount) || 0;
         if (prod && !prod.rx_form) amount = Number(prod.price_original) || Number(prod.price_stream) || 0;
-        let pgApproval = null;
-        if (method === 'card' && amount > 0) {
-            const auth = _pgAuthorize({ payer: buyer, amount, method: 'card', cardPw: req.body.cardPw });
-            if (!auth.ok) return res.status(400).json({ error: '카드 승인 실패: ' + (auth.error || '') });
-            pgApproval = auth.approvalNo;
-        }
+        const _doInsert = (pgApproval) => {
         db.run(`INSERT INTO product_orders (productId, buyer, seller, bundle_html, memo, form_data, pdf_filled_data, buyer_info, status, amount, created_at, pay_method, pg_approval, patientKey) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [productId, buyer, seller, bundle_html || '', memo || '', JSON.stringify(form_data || {}), pdf_filled_data || '', JSON.stringify(buyer_info || {}), ordStatus, amount || 0, date, method, pgApproval, String(req.body.patientKey || (buyer_info && buyer_info.patientKey) || '')],
             function(err) {
@@ -4351,6 +4632,18 @@ app.post('/api/product/submit-order', (req, res) => {
                 try { sendPushToUser(seller, { title: '🛒 새 주문 요청', body: (buyer || '고객') + ' 님이 주문서를 보냈습니다.', data: { roomId: _orderRoomId(orderId) } }); } catch (_) {}
                 res.json({ success: true, orderId, payMethod: method, approvalNo: pgApproval, amount });
             });
+        };
+        // 💳 카드결제면 '가맹점 MID 게이트' 통과 후 PG 승인 → 주문 생성. 아니면 바로 생성.
+        if (method === 'card' && amount > 0) {
+            _requireSellerMid(seller, (blocked) => {
+                if (blocked) return res.status(409).json({ error: blocked });
+                const auth = _pgAuthorize({ payer: buyer, amount, method: 'card', cardPw: req.body.cardPw });
+                if (!auth.ok) return res.status(400).json({ error: '카드 승인 실패: ' + (auth.error || '') });
+                _doInsert(auth.approvalNo);
+            });
+        } else {
+            _doInsert(null);
+        }
     });
 });
 
@@ -4535,6 +4828,8 @@ app.post('/api/order/pay', (req, res) => {
         if (ord.status !== 'awaiting_payment') return res.status(400).json({ error: '결제할 수 있는 상태가 아닙니다.' });
         const amount = ord.amount || 0;
         if (!(amount > 0)) return res.status(400).json({ error: '확정 금액이 없습니다.' });
+        _requireSellerMid(ord.seller, (blocked) => {   // 💳 가맹점 MID 게이트
+        if (blocked) return res.status(409).json({ error: blocked });
         _consumePgPayment(req.body.pgMoid, buyer, amount, (pe, pg) => {
             if (pe) return res.status(400).json({ error: '카드 결제 검증 실패: ' + pe.message });
             const admin = _adminAccount();
@@ -4561,6 +4856,7 @@ app.post('/api/order/pay', (req, res) => {
                     });
                 });
             });
+        });
         });
     });
 });

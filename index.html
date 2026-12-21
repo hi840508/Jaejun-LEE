@@ -1999,6 +1999,17 @@
                         가입 후 승인 대기 상태로 등록되며, 관리자가 면허 번호를 확인하여 승인합니다.
                     </div>
                     <input type="text" id="reg-license-no" placeholder="예: 치과의사/기공사 면허번호 또는 사업자등록번호" inputmode="numeric">
+                    <!-- 📷 자격증(면허증) 이미지 업로드 — 선택(승인 심사에 도움) / 모바일은 직접 촬영 -->
+                    <div style="margin-top:10px;">
+                        <div style="font-size:12px; font-weight:600; color:#713f12; margin-bottom:6px;">자격증(면허증) 사진 <span style="font-weight:400; color:#92400e;">(선택 · 첨부 시 승인이 빨라집니다)</span></div>
+                        <input type="file" id="reg-license-doc-file" accept="image/*,application/pdf" style="display:none;" onchange="handleRegDoc(this,'license')">
+                        <input type="file" id="reg-license-doc-cam" accept="image/*" capture="environment" style="display:none;" onchange="handleRegDoc(this,'license')">
+                        <div class="ig-row" style="gap:6px;">
+                            <button type="button" class="btn btn-outline" style="flex:1; padding:9px; font-size:12.5px;" onclick="document.getElementById('reg-license-doc-file').click()">📁 파일 선택</button>
+                            <button type="button" class="btn btn-outline reg-cam-btn" style="flex:1; padding:9px; font-size:12.5px;" onclick="document.getElementById('reg-license-doc-cam').click()">📷 사진 촬영</button>
+                        </div>
+                        <div id="reg-license-doc-preview" style="margin-top:8px;"></div>
+                    </div>
                 </div>
                 <div class="input-group"><label>이메일 <span style="color:var(--danger);">*</span></label><input type="email" id="reg-email" placeholder="example@email.com"></div>
                 <div class="input-group"><label>휴대전화번호</label><input type="tel" id="reg-phone" placeholder="예: 010-1234-5678"></div>
@@ -2033,6 +2044,17 @@
                     </div>
                     <div class="input-group"><label>업태</label><input type="text" id="reg-biz-industry" placeholder="예: 제조, 도소매, 서비스"></div>
                     <div class="input-group"><label>종목</label><input type="text" id="reg-biz-item" placeholder="예: 치과기공, 의료기기"></div>
+                    <!-- 📷 사업자등록증 이미지 업로드 — 선택 / 모바일은 직접 촬영 -->
+                    <div style="margin-top:4px;">
+                        <div style="font-size:12px; font-weight:600; color:#1e3a8a; margin-bottom:6px;">사업자등록증 사본 <span style="font-weight:400; color:#2563eb;">(선택 · 세금계산서·승인 확인용)</span></div>
+                        <input type="file" id="reg-biz-doc-file" accept="image/*,application/pdf" style="display:none;" onchange="handleRegDoc(this,'biz')">
+                        <input type="file" id="reg-biz-doc-cam" accept="image/*" capture="environment" style="display:none;" onchange="handleRegDoc(this,'biz')">
+                        <div class="ig-row" style="gap:6px;">
+                            <button type="button" class="btn btn-outline" style="flex:1; padding:9px; font-size:12.5px;" onclick="document.getElementById('reg-biz-doc-file').click()">📁 파일 선택</button>
+                            <button type="button" class="btn btn-outline reg-cam-btn" style="flex:1; padding:9px; font-size:12.5px;" onclick="document.getElementById('reg-biz-doc-cam').click()">📷 사진 촬영</button>
+                        </div>
+                        <div id="reg-biz-doc-preview" style="margin-top:8px;"></div>
+                    </div>
                 </div>
 
                 <!-- 🔐 개인정보 수집·이용 동의 (필수) -->
@@ -3311,10 +3333,34 @@
     <!-- 🚀 [v8+] Admin: 가입 승인 대기 회원 관리 -->
     <div class="modal-overlay" id="admin-pending-modal">
         <div class="modal-content" style="max-width:720px; max-height:88vh; overflow-y:auto;">
-            <div class="modal-header"><span>가입 승인 대기 회원</span><button class="close-btn-x" onclick="closeModal('admin-pending-modal')">&times;</button></div>
-            <div style="font-size:12px; color:var(--text-sub); margin-bottom:12px; padding:10px; background:var(--warning-soft); border-radius:8px;">
-                의료·약무 관련 업종은 면허(자격) 번호 확인 후 승인해야 정상 이용이 가능합니다. 면허 번호를 확인하고 승인 또는 반려해 주세요.
+            <div class="modal-header"><span>가맹점 심사 · MID 발급</span><button class="close-btn-x" onclick="closeModal('admin-pending-modal')">&times;</button></div>
+            <div style="font-size:12px; color:var(--text-sub); margin-bottom:12px; padding:10px; background:var(--warning-soft); border-radius:8px; line-height:1.6;">
+                신규 가입 가맹점(기공소 등)의 <b>회원정보·사업자등록증·자격증</b>을 확인하고, <b>PDF로 다운로드</b>하여 KICC 심사에 사용하세요.
+                KICC가 발급한 <b>MID</b>를 각 회원에 입력하면 <b>가입이 완료</b>되어 결제가 가능해집니다.
             </div>
+
+            <!-- 📧 자동 심사메일 설정 -->
+            <details id="kicc-mail-box" style="margin-bottom:14px; border:1px solid var(--border-color); border-radius:10px; padding:10px 12px; background:#fafafa;">
+                <summary style="cursor:pointer; font-weight:700; font-size:13px;">📧 신규 가입 심사 PDF 자동 이메일 발송 설정</summary>
+                <div style="margin-top:10px; display:flex; flex-direction:column; gap:8px; font-size:12.5px;">
+                    <div id="kicc-mail-status" style="font-size:11.5px; color:var(--text-sub);"></div>
+                    <label style="display:flex; align-items:center; gap:8px;"><input type="checkbox" id="km-enabled" style="width:16px;height:16px;"> 자동 발송 사용</label>
+                    <div class="input-group"><label>수신 이메일 (KICC 심사 담당)</label><input type="email" id="km-to" placeholder="review@example.com"></div>
+                    <div class="input-group"><label>발신 Gmail 주소</label><input type="email" id="km-from" placeholder="sender@gmail.com"></div>
+                    <div class="input-group"><label>발신 앱 비밀번호 <span style="color:var(--text-sub);font-weight:400;">(Gmail 2단계→앱 비밀번호 / 서버 env 설정 시 비워두세요)</span></label><input type="password" id="km-pass" placeholder="저장되어 있으면 비워두면 유지"></div>
+                    <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                        <div class="input-group" style="flex:1; min-width:120px;"><label>발송 주기(분)</label><input type="number" id="km-interval" min="5" value="60"></div>
+                        <div class="input-group" style="flex:1; min-width:120px;"><label>SMTP 호스트</label><input type="text" id="km-host" value="smtp.gmail.com"></div>
+                        <div class="input-group" style="width:90px;"><label>포트</label><input type="number" id="km-port" value="465"></div>
+                    </div>
+                    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:4px;">
+                        <button class="btn btn-success" style="flex:1; padding:9px;" onclick="saveKiccMailConfig()">설정 저장</button>
+                        <button class="btn btn-outline" style="flex:1; padding:9px;" onclick="kiccMailSendNow(false)">지금 발송(신규)</button>
+                        <button class="btn btn-outline" style="flex:1; padding:9px;" onclick="kiccMailSendNow(true)">전체 재발송</button>
+                    </div>
+                </div>
+            </details>
+
             <div id="admin-pending-list" style="display:flex; flex-direction:column; gap:12px;"></div>
         </div>
     </div>
@@ -4413,6 +4459,42 @@
             });
         };
 
+        // 📷 회원가입 인증서 이미지(사업자등록증·자격증) — 파일 선택/촬영 → base64 보관 + 미리보기
+        window.__regDocs = { license:null, biz:null };
+        window.handleRegDoc = function(input, kind){
+            const f = input.files && input.files[0];
+            if(!f){ return; }
+            if(f.size > 20*1024*1024){ showToast('파일이 너무 큽니다. 20MB 이하 이미지를 올려 주세요.'); input.value=''; return; }
+            const r = new FileReader();
+            r.onload = function(){
+                try{
+                    window.__regDocs[kind] = { name: f.name || (kind+'_doc'), mime: f.type || '', dataUrl: String(r.result||'') };
+                    window.renderRegDocPreview(kind);
+                }catch(_){}
+            };
+            r.onerror = function(){ showToast('이미지를 불러오지 못했습니다. 다시 시도해 주세요.'); };
+            r.readAsDataURL(f);
+            input.value='';   // 같은 파일 재선택 허용
+        };
+        window.renderRegDocPreview = function(kind){
+            const box = document.getElementById('reg-'+kind+'-doc-preview'); if(!box) return;
+            const d = window.__regDocs[kind];
+            if(!d){ box.innerHTML=''; return; }
+            const isImg = /^data:image\//.test(d.dataUrl);
+            const thumb = isImg
+                ? `<img src="${d.dataUrl}" style="width:54px; height:54px; object-fit:cover; border-radius:8px; border:1px solid var(--border-color);">`
+                : `<div style="width:54px; height:54px; display:flex; align-items:center; justify-content:center; border-radius:8px; border:1px solid var(--border-color); background:#f1f5f9; font-size:22px;">📄</div>`;
+            const nm = String(d.name||'').replace(/</g,'&lt;');
+            box.innerHTML = `<div style="display:flex; align-items:center; gap:10px; background:#fff; border:1px solid var(--border-color); border-radius:10px; padding:8px;">
+                ${thumb}
+                <div style="flex:1; min-width:0;">
+                    <div style="font-size:12px; font-weight:600; color:#0f172a; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${nm}</div>
+                    <div style="font-size:11px; color:var(--success); font-weight:600;">✓ 첨부됨</div>
+                </div>
+                <button type="button" class="btn btn-outline" style="padding:4px 10px; font-size:11px;" onclick="window.__regDocs['${kind}']=null; window.renderRegDocPreview('${kind}');">삭제</button>
+            </div>`;
+        };
+
         async function registerUser() {
             const name = document.getElementById('reg-name').value.trim(); const password = document.getElementById('reg-password').value.trim();
             const realname = document.getElementById('reg-realname').value.trim(); const account = document.getElementById('reg-account').value.trim();
@@ -4468,19 +4550,28 @@
                 if(!ckd.available) return showToast(ckd.reason || '사용 불가한 ID입니다.');
             } catch(e){ /* 서버 다운 시 일단 진행 */ }
 
+            // 📷 인증서 이미지 — 자격증은 규제 업종에서, 사업자등록증은 개인 외 업종에서만 전송
+            const _ldoc = (regulated && window.__regDocs && window.__regDocs.license) || null;
+            const _bdoc = ((business_type && business_type !== 'individual') && window.__regDocs && window.__regDocs.biz) || null;
+            const license_doc_b64 = _ldoc ? _ldoc.dataUrl : null, license_doc_name = _ldoc ? _ldoc.name : '';
+            const biz_doc_b64 = _bdoc ? _bdoc.dataUrl : null, biz_doc_name = _bdoc ? _bdoc.name : '';
+
             try {
-                const res = await fetch(`${API_URL}/api/auth/register`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, password, realname, bank, account, phone, email, shipping_address, business_type, license_no, biz_no, biz_company, biz_ceo, biz_addr, biz_industry, biz_item, tax_email, partner_clinics, privacy_agreed: true, terms_agreed: true }) });
+                const res = await fetch(`${API_URL}/api/auth/register`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, password, realname, bank, account, phone, email, shipping_address, business_type, license_no, biz_no, biz_company, biz_ceo, biz_addr, biz_industry, biz_item, tax_email, partner_clinics, license_doc_b64, license_doc_name, biz_doc_b64, biz_doc_name, privacy_agreed: true, terms_agreed: true }) });
                 const data = await res.json();
                 if(res.ok) {
-                    if(data.needsApproval) {
-                        // 승인 대기 메시지 후 로그인 폼으로 돌아감
-                        alert(`가입 신청이 접수되었습니다.\n\n업종 (${business_type}) 특성상 Admin 승인 후 서비스 이용이 가능합니다.\n관리자가 면허(자격) 번호를 확인한 뒤 승인하면 알림이 전달됩니다.`);
-                        // 로그인 폼으로 리셋
+                    if(data.needsApproval && !data.token) {
+                        // (레거시) 토큰 없이 승인 대기 — 로그인 폼으로 복귀
+                        alert(`가입 신청이 접수되었습니다.\n\n관리자 승인 후 서비스 이용이 가능합니다.`);
                         toggleLoginMode('login');
                         document.getElementById('login-name').value = name;
                     } else {
                         setEarthToken(data.token);   // 🔐 세션 토큰 저장
                         loginSuccess(data);
+                        // 💳 KICC 가맹점 심사 대상 — 로그인은 되지만 MID 발급 전 '결제'는 제한됨을 안내
+                        if(data.merchant_review) {
+                            setTimeout(function(){ try{ alert('가입이 완료되었습니다! 🎉\n\n다만 신한카드 결제대행(KICC) 가맹점 심사가 진행 중입니다.\n심사·MID 발급이 완료되기 전까지는 결제(판매 대금 수취)가 제한됩니다.\n보통 심사에는 영업일 기준 시간이 소요되며, 완료되면 바로 이용하실 수 있습니다.'); }catch(_){} }, 600);
+                        }
                         setTimeout(function(){ try{ window._rcOfferSetupOnce(true); }catch(_){} }, 1200);
                         setTimeout(function(){ try{ window._offerBackupCardAfterSignup && window._offerBackupCardAfterSignup(); }catch(_){} }, 2200);   // ☁️ 백업 카드 등록(선택)
                     }
@@ -18130,6 +18221,7 @@ pdfjsScript,
         // 🚀 [v8+] Admin: 승인 대기 회원 목록 불러오기 + 자격증 미리보기
         window.loadPendingApprovals = async function() {
             if(!isAdmin) return;
+            try{ loadKiccMailConfig(); }catch(_){}   // 📧 자동 심사메일 설정 동기화
             const wrap = document.getElementById('admin-pending-list');
             if(!wrap) return;
             wrap.innerHTML = '<div style="text-align:center; padding:20px; color:var(--text-sub);">로딩 중...</div>';
@@ -18147,8 +18239,17 @@ pdfjsScript,
                 }
                 const typeLabel = { dental_lab:'치과 기공소', dental_clinic:'치과 병·의원', medical:'일반 병·의원', pharmacy:'약국', medical_wholesale:'의약 도·소매' };
                 let h = '';
-                list.forEach(u => {
+                list.forEach((u, idx) => {
                     const safe = (s) => String(s||'').replace(/</g,'&lt;').replace(/'/g, "\\'");
+                    // 📷 인증서 썸네일 — data:image 또는 이미지 확장자 URL은 이미지로, 그 외(PDF 등)는 링크로
+                    const _docThumb = (url, label) => {
+                        if(!url) return '';
+                        const isImg = /^data:image\//.test(url) || /\.(jpe?g|png|webp|gif|bmp|heic|heif)(\?|$)/i.test(url);
+                        const inner = isImg
+                            ? `<img src="${url}" style="max-width:200px; max-height:140px; border-radius:6px; border:1px solid var(--border-color); cursor:pointer;" onclick="window.open(this.src,'_blank')">`
+                            : `<a href="${url}" target="_blank" style="font-size:12px; color:var(--primary);">${label} 열기 →</a>`;
+                        return `<div style="margin-top:8px;"><div style="font-size:11px; color:var(--text-sub); margin-bottom:3px;">${label}</div>${inner}</div>`;
+                    };
                     const licNo = u.license_no || '';
                     let licPreview;
                     if(licNo) {
@@ -18173,10 +18274,21 @@ pdfjsScript,
                         <div style="flex:1; min-width:200px;">
                             <div style="font-size:11px; color:var(--text-sub); margin-bottom:4px;">자격증 / 사업자 등록증</div>
                             ${licPreview}
+                            ${licNo ? _docThumb(u.license_doc, '자격증(면허증) 사진') : ''}
+                            ${_docThumb(u.biz_doc, '사업자등록증 사본')}
                         </div>
-                        <div style="width:100%; display:flex; gap:8px; margin-top:8px; padding-top:10px; border-top:1px solid var(--border-color);">
-                            <button class="btn btn-outline" style="flex:1; padding:9px; border-color:var(--danger); color:var(--danger);" onclick="approvePendingUser('${safe(u.name)}', 'rejected')">반려</button>
-                            <button class="btn btn-success" style="flex:2; padding:9px;" onclick="approvePendingUser('${safe(u.name)}', 'approved')">승인 + 가입 완료</button>
+                        <div style="width:100%; margin-top:8px; padding-top:10px; border-top:1px solid var(--border-color);">
+                            <div style="font-size:11px; color:var(--text-sub); margin-bottom:6px; line-height:1.5;">
+                                가입: ${u.created_at ? new Date(u.created_at).toLocaleString('ko-KR') : '-'} · 심사메일: ${u.review_mailed ? '✅ 발송됨' : '미발송'}${u.mid ? ' · 현재 MID: <b style="color:var(--text-main);">'+safe(u.mid)+'</b>' : ''}
+                            </div>
+                            <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:stretch;">
+                                <input id="mid-inp-${idx}" value="${safe(u.mid||'')}" placeholder="KICC 발급 MID 입력" style="flex:2; min-width:150px; padding:9px; border:1px solid var(--border-color); border-radius:8px; font-size:13px;">
+                                <button class="btn btn-success" style="flex:1; min-width:140px; padding:9px;" onclick="assignMid('${safe(u.name)}', ${idx})">MID 저장 → 가입완료</button>
+                            </div>
+                            <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;">
+                                <button class="btn btn-outline" style="flex:2; padding:8px; font-size:12.5px;" onclick="downloadMemberPdf('${safe(u.name)}', this)">📄 심사 PDF 다운로드</button>
+                                <button class="btn btn-outline" style="flex:1; padding:8px; font-size:12.5px; border-color:var(--danger); color:var(--danger);" onclick="approvePendingUser('${safe(u.name)}', 'rejected')">반려</button>
+                            </div>
                         </div>
                     </div>`;
                 });
@@ -18203,6 +18315,97 @@ pdfjsScript,
                 showToast(`${name} ${label} 완료`);
                 loadPendingApprovals();
             } catch(e) { showToast(`${label} 실패: ${e.message||e}`); }
+        };
+
+        // 💳 MID 저장 → 가입완료(결제 가능)
+        window.assignMid = async function(name, idx){
+            if(!isAdmin) return;
+            const inp = document.getElementById('mid-inp-'+idx);
+            const mid = (inp && inp.value || '').trim();
+            if(!mid) return showToast('KICC 발급 MID를 입력해 주세요.');
+            if(!confirm(`${name} 회원에게 MID "${mid}"를 발급하고 가입을 완료 처리하시겠습니까?`)) return;
+            try{
+                const res = await fetch(`${API_URL}/api/admin/set-mid`, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ name, mid }) });
+                const d = await res.json().catch(()=>({}));
+                if(!res.ok) return showToast(d.error || 'MID 저장 실패');
+                showToast(`✅ ${name} 가입완료 (MID: ${mid})`);
+                loadPendingApprovals();
+            }catch(e){ showToast('MID 저장 실패: '+(e.message||e)); }
+        };
+
+        // 📄 회원 심사 PDF 다운로드(헤더 인증 fetch → blob)
+        window.downloadMemberPdf = async function(name, btn){
+            if(!isAdmin) return;
+            const old = btn ? btn.textContent : '';
+            if(btn){ btn.disabled = true; btn.textContent = 'PDF 생성 중…'; }
+            try{
+                const res = await fetch(`${API_URL}/api/admin/member-pdf/${encodeURIComponent(name)}`);
+                if(!res.ok){ const d = await res.json().catch(()=>({})); throw new Error(d.error || ('HTTP '+res.status)); }
+                const blob = await res.blob();
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a'); a.href = url; a.download = `심사_${name}.pdf`;
+                document.body.appendChild(a); a.click(); a.remove();
+                setTimeout(()=>URL.revokeObjectURL(url), 4000);
+            }catch(e){ showToast('PDF 다운로드 실패: '+(e.message||e)); }
+            finally{ if(btn){ btn.disabled = false; btn.textContent = old || '📄 심사 PDF 다운로드'; } }
+        };
+
+        // 📧 자동 심사메일 설정 로드/저장/즉시발송
+        window.loadKiccMailConfig = async function(){
+            if(!isAdmin) return;
+            try{
+                const res = await fetch(`${API_URL}/api/admin/kicc-mail-config`);
+                if(!res.ok) return;
+                const c = await res.json();
+                const g = id => document.getElementById(id);
+                if(g('km-enabled')) g('km-enabled').checked = !!c.enabled;
+                if(g('km-to')) g('km-to').value = c.to || '';
+                if(g('km-from')) g('km-from').value = c.from || '';
+                if(g('km-interval')) g('km-interval').value = c.interval_min || 60;
+                if(g('km-host')) g('km-host').value = c.host || 'smtp.gmail.com';
+                if(g('km-port')) g('km-port').value = c.port || 465;
+                if(g('km-pass')) g('km-pass').placeholder = c.pass_set ? (c.pass_env ? '서버 env에 설정됨(수정 불필요)' : '저장됨 — 변경 시에만 입력') : '앱 비밀번호 입력';
+                const st = g('km-mail-status') || g('kicc-mail-status');
+                if(st){
+                    const parts = [];
+                    parts.push(c.pdfkit ? 'PDF엔진 ✅' : 'PDF엔진 ❌(서버 pdfkit 설치 필요)');
+                    parts.push(c.nodemailer ? '메일엔진 ✅' : '메일엔진 ❌');
+                    if(c.last_sent) parts.push('마지막 발송: '+new Date(c.last_sent).toLocaleString('ko-KR'));
+                    st.textContent = parts.join(' · ');
+                }
+            }catch(_){}
+        };
+        window.saveKiccMailConfig = async function(){
+            if(!isAdmin) return;
+            const g = id => document.getElementById(id);
+            const body = {
+                enabled: !!(g('km-enabled') && g('km-enabled').checked),
+                to: g('km-to') ? g('km-to').value.trim() : '',
+                from: g('km-from') ? g('km-from').value.trim() : '',
+                interval_min: g('km-interval') ? Number(g('km-interval').value)||60 : 60,
+                host: g('km-host') ? g('km-host').value.trim() : 'smtp.gmail.com',
+                port: g('km-port') ? Number(g('km-port').value)||465 : 465,
+            };
+            const pass = g('km-pass') ? g('km-pass').value : '';
+            if(pass) body.pass = pass;   // 입력 시에만 변경(빈 값이면 서버가 기존 유지)
+            try{
+                const res = await fetch(`${API_URL}/api/admin/kicc-mail-config`, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
+                if(!res.ok){ const d=await res.json().catch(()=>({})); return showToast(d.error||'설정 저장 실패'); }
+                if(g('km-pass')) g('km-pass').value = '';
+                showToast('📧 자동 심사메일 설정이 저장되었습니다.');
+                loadKiccMailConfig();
+            }catch(e){ showToast('설정 저장 실패: '+(e.message||e)); }
+        };
+        window.kiccMailSendNow = async function(all){
+            if(!isAdmin) return;
+            if(!confirm(all ? '미발송 여부와 무관하게 심사 대기 전체를 재발송할까요?' : '신규(미발송) 심사 대상 회원 PDF를 지금 발송할까요?')) return;
+            try{
+                const res = await fetch(`${API_URL}/api/admin/kicc-mail-send-now`, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ all: !!all }) });
+                const d = await res.json().catch(()=>({}));
+                if(!res.ok || d.ok===false){ return showToast(d.error || (d.skipped==='disabled'?'자동발송이 꺼져 있어도 수동발송은 가능합니다. 설정을 확인하세요.':'발송 실패')); }
+                showToast(d.sent ? `📧 ${d.sent}건 발송 완료` : (d.note || '발송 대상이 없습니다.'));
+                loadPendingApprovals();
+            }catch(e){ showToast('발송 실패: '+(e.message||e)); }
         };
 
         // 🚀 [v8+] Admin: 임의 상점 강제 폐쇄 (소속 상품 일괄 삭제)
@@ -20944,7 +21147,8 @@ pdfjsScript,
         window.AI_KB = [
             { k:['안녕','하이','hi','hello','ㅎㅇ','반가','처음','시작'], a:'안녕하세요! 😊 무엇이든 편하게 물어봐 주세요. 아래처럼 입력하시면 바로 안내해 드려요.\n• "회원가입" · "충전" · "출금/정산"\n• "상점 만들기" · "상품 등록" · "대문 이미지"\n• "상품 구매/결제" · "주문 상태" · "배송조회" · "구매확정" · "환불"\n• "기공소 의뢰서" · "리메이크/리페어" · "거래내역" · "채팅 알림"\n• 또는 "기능" 이라고 입력하면 전체 목록을 보여드려요.' },
             { k:['기능','메뉴','목록','도움말','help','뭐할','무엇을','사용법','이용방법'], a:'📖 이용 가이드 — 궁금한 항목을 입력해 주세요.\n1) 회원가입/로그인  2) 충전  3) 출금/정산\n4) 상점 만들기  5) 상품 등록(카드 미리보기)  6) 대문 이미지 편집\n7) 상품 구매/결제  8) 주문 상태(상단 고정 카드)  9) 배송/배송조회\n10) 구매확정  11) 환불  12) 기공소 의뢰서(간편/상세/PDF)\n13) 리메이크/리페어  14) 주문 관리(판매자)  15) 구매 목록  16) 매출·정산  17) 채팅/알림\n예) "출금 방법 알려줘"' },
-            { k:['회원','가입','로그인','계정','비밀번호'], a:'👤 회원가입/로그인: 가입 시 실명·은행·계좌를 입력하면 정산 지급과 세금계산서에 자동 반영됩니다. 가입 직후에는 공유폴더 백업 서비스를 위한 결제 카드 등록(선택)을 안내해 드려요(지금 청구되지 않습니다 · 나중에 지갑에서도 가능).' },
+            { k:['회원','가입','로그인','계정','비밀번호'], a:'👤 회원가입/로그인: 가입 시 실명·은행·계좌를 입력하면 정산 지급과 세금계산서에 자동 반영됩니다. 사업자 회원은 사업자등록증·자격증 사진을 함께 올릴 수 있어요(모바일은 그 자리에서 촬영 가능). 가입 직후에는 공유폴더 백업 서비스를 위한 결제 카드 등록(선택)을 안내해 드려요(지금 청구되지 않습니다 · 나중에 지갑에서도 가능).' },
+            { k:['가맹점','심사','mid','가입완료','사업자등록증','자격증','결제제한','심사중','승인대기'], a:'🏷 가맹점 심사(MID 발급): 기공소 등 사업자 회원은 가입 시 사업자등록증·자격증 사진을 올릴 수 있어요(모바일은 바로 촬영). 가입 후 바로 로그인·이용이 가능하지만, 신한카드 결제대행(KICC) 가맹점 심사와 MID 발급이 끝나기 전까지는 결제(판매 대금 수취)만 제한됩니다. 관리자가 KICC에서 받은 MID를 입력하면 가입이 완료되어 결제가 열려요. (관리자: "가맹점 심사·MID 발급" 화면에서 회원별 심사 PDF 다운로드 · MID 입력 · 신규 가입자 자동 이메일 발송을 설정할 수 있습니다.)' },
             { k:['충전','입금','잔액','결제수단'], a:'💳 결제: 모든 결제는 카드로 진행됩니다(잔액·충전 기능은 종료). 카드 결제는 결제창에서 안전하게 진행되며 카드 정보는 서버에 저장되지 않아요. 정기 결제용 카드는 "내 지갑 > 결제 관리"에서 한 번 등록하면 다음부터 자동 결제됩니다.' },
             { k:['출금','정산','인출','정산지급','자동지급','계좌지급'], a:'🏦 정산 지급: 판매 대금은 구매확정 후 정산예정일(구매확정+3영업일 또는 배송완료+5영업일 중 빠른 날)이 되면 수수료(2.7%)를 제외한 금액이 가입 시 등록한 은행 계좌로 자동 입금됩니다. 별도 출금 신청이 필요 없어요. 지급 내역은 지갑의 거래/정산 내역에서 확인할 수 있습니다.' },
             { k:['카드등록','카드 등록','결제카드','카드 추가','카드없음','카드 안내','결제수단 등록'], a:'💳 카드 등록: 로그인하면 결제 카드 등록 안내가 떠요. [카드 등록하기]를 누르고 카드사 인증 창에서 카드 정보를 입력하면 끝! 등록만 하는 것이라 지금 청구되지 않아요. 나중에 하셔도 되고, 언제든 "내 지갑 ▸ + 카드 등록"에서 등록할 수 있습니다. 카드 정보는 서버에 저장되지 않고 카드사(PG)에서 안전하게 관리됩니다.' },
