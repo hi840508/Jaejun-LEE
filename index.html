@@ -1485,6 +1485,8 @@
     /* 🔳 메신저 최대화(카카오톡식) — 넓게 */
     .messenger-drawer.msgr-max{ max-width:min(900px, calc(100vw - 32px)) !important; }
     .messenger-drawer.open{ right:18px !important; }
+    /* 닫힌 메신저는 폭(기본 650·최대화 900px)과 무관하게 완전히 화면 밖 + 비표시. (기존 right:-500px 고정값은 폭 650px일 때 150px이 화면에 남아 '우측 쏠림'으로 보였음) */
+    .messenger-drawer:not(.open){ right:calc(-1 * min(900px, 100vw) - 60px) !important; visibility:hidden !important; pointer-events:none !important; transition:right .3s cubic-bezier(.4,0,.2,1), visibility 0s linear .3s !important; }
     html[data-ak-theme="dark"] .messenger-view, html[data-ak-theme="dark"] .messenger-views,
     html[data-ak-theme="dark"] #friend-list-container, html[data-ak-theme="dark"] #chat-list-container,
     html[data-ak-theme="dark"] #view-friend-list, html[data-ak-theme="dark"] #view-messages, html[data-ak-theme="dark"] #view-store{ background:#ffffff !important; }
@@ -1876,6 +1878,18 @@
     html[data-ak-theme="dark"] ._sf-tchip[style*="#c4e000"] ._sf-tcnt{ background:rgba(0,0,0,.25) !important; color:#1a1d10 !important; }
 
     /* 🖼 파일카드 캡션 '이미지 위 오버레이'(모티브 캡처) — 별도 박스 없이 하단 스크림 + 밝은 글씨 */
+    /* 🧠 CT Segment — CT 파일카드 버튼/진행률/완료 배지 + STL 장면 썸네일 */
+    ._seg-thumb{ position:absolute; inset:0; z-index:2; background:#0b1220 center/cover no-repeat; }
+    ._seg-ui{ position:absolute; left:8px; right:8px; bottom:50px; z-index:5; display:flex; pointer-events:none; }
+    ._seg-ui > *{ pointer-events:auto; }
+    ._seg-btn{ border:none; border-radius:999px; background:#c4e000; color:#0b0d10; font-family:inherit; font-size:11px; font-weight:800; line-height:1; padding:7px 12px; cursor:pointer; box-shadow:0 1px 4px rgba(0,0,0,.4); white-space:nowrap; }
+    ._seg-btn:hover{ background:#d6f21a; } ._seg-btn:focus-visible, ._seg-x:focus-visible{ outline:2px solid #fff; outline-offset:2px; }
+    ._seg-btn._seg-err{ background:#dc2626; color:#fff; }
+    ._seg-ui:has(._seg-ok){ top:34px; bottom:auto; }
+    ._seg-ok{ border-radius:999px; background:rgba(11,13,16,.82); color:#c4e000; font-size:10px; font-weight:800; line-height:1; padding:5px 9px; }
+    ._seg-run{ position:relative; flex:1; min-width:0; height:24px; border-radius:999px; overflow:hidden; background:rgba(11,13,16,.88); color:#fff; font-size:10.5px; font-weight:800; display:flex; align-items:center; }
+    ._seg-run i{ position:absolute; inset:0 auto 0 0; background:rgba(196,224,0,.42); transition:width .4s; } ._seg-run span{ position:relative; flex:1; padding-left:10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    ._seg-x{ position:relative; flex:none; width:26px; height:24px; border:none; background:transparent; color:#fff; font-size:11px; cursor:pointer; }
     ._sr-file ._sr-cap, ._pt-file ._sr-cap{ position:absolute; left:0; right:0; bottom:0; z-index:4; padding:18px 10px 8px; background:linear-gradient(to top, rgba(0,0,0,.88) 0%, rgba(0,0,0,.55) 48%, rgba(0,0,0,0) 100%); pointer-events:none; }
     ._sr-file ._sr-cap ._sr-fn, ._pt-file ._sr-cap ._sr-fn{ color:#f3f5f7 !important; text-shadow:0 1px 3px rgba(0,0,0,.75) !important; }
     ._sr-file ._sr-cap ._sr-sub, ._pt-file ._sr-cap ._sr-sub{ color:#d2d7dd !important; text-shadow:0 1px 2px rgba(0,0,0,.7) !important; }
@@ -6664,6 +6678,120 @@
             return '';
         }
 
+        // ==========================================================================
+        // 🧠 CT Segment — CT 파일카드에서 이 PC의 로컬 엔진으로 구조별 STL 생성(치아·턱뼈·신경관·근관·상악동·기도)
+        //   · 앱(rayApp.seg)이 실제 실행·저장을 맡고, 여기서는 버튼·진행률·썸네일·뷰어 전달만 담당. DICOM/STL은 서버로 보내지 않는다.
+        // ==========================================================================
+        (function(){
+            const api = ()=> (window.rayApp && window.rayApp.seg && window.rayApp.seg.available) ? window.rayApp.seg : null;
+            const cache = new Map();                 // 'rootId|relDir' → 마지막 상태(재렌더 때 깜빡임 없이 즉시 표시)
+            const keyOf = r => r.rootId+'|'+r.relDir;
+            const BUSY = {preparing:1, running:1, cancelling:1};
+            const esc = s => String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+            const refOf = el => { const p=String(el.getAttribute('data-rpath')||'').split('/'); p.pop(); return { rootId:el.getAttribute('data-rootid')||'', relDir:p.join('/') }; };
+            const refOfDesc = d => { const p=String((d&&d.rpath)||'').split('/'); p.pop(); return { rootId:String((d&&d.rootId)||''), relDir:p.join('/') }; };
+            const isCtCard = el => el.getAttribute('data-mchip')==='CT' && /\.dcm$/i.test(el.getAttribute('data-fname')||'') && !(el.classList.contains('_sr-file') && el.getAttribute('data-cloud')==='1');
+
+            const partOf = m => { m=String(m||'').toLowerCase().replace(/_/g,' '); const t=[['root canal','근관'],['mandible','하악골'],['maxilla','상악골'],['sinus','상악동'],['nerve','신경관'],['alveolar','신경관'],['airway','기도'],['pharynx','기도'],['tooth','치아'],['teeth','치아']].find(x=>m.indexOf(x[0])>=0); return t?' · '+t[1]:''; };   // 엔진 메시지 → 지금 처리 중인 구조
+            function paint(el){
+                const box=el.querySelector('._pt-thumb'); if(!box) return; const ref=refOf(el), st=cache.get(keyOf(ref))||{state:'none'};
+                let ui=box.querySelector('._seg-ui'), th=box.querySelector('._seg-thumb');
+                const done=st.state==='succeeded';
+                if(done && st.thumb){ if(!th){ th=document.createElement('div'); th.className='_seg-thumb'; box.appendChild(th); } if(th.__src!==st.thumb){ th.__src=st.thumb; th.style.backgroundImage='url('+st.thumb+')'; } }
+                else if(th) th.remove();
+                if(st.state==='unavailable'){ if(ui) ui.remove(); return; }
+                if(!ui){ ui=document.createElement('div'); ui.className='_seg-ui'; box.appendChild(ui);
+                    ['dblclick','mousedown','pointerdown'].forEach(n=>ui.addEventListener(n,e=>e.stopPropagation()));
+                    ui.addEventListener('click',e=>{ e.stopPropagation(); e.preventDefault(); const b=e.target.closest('button'); if(!b) return; if(b.classList.contains('_seg-x')) cancel(ref); else start(ref); }); }
+                let html;
+                if(BUSY[st.state]) html='<div class="_seg-run" title="이 PC에서 CT를 구조별로 분리하는 중입니다"><i style="width:'+(st.percent||0)+'%"></i><span>'+(st.state==='cancelling'?'취소 중':(st.percent||0)+'%'+(partOf(st.message)||((st.percent||0)<5?' · 준비 중':'')))+'</span>'+(st.state==='cancelling'?'':'<button type="button" class="_seg-x" title="세그먼트 취소" aria-label="세그먼트 취소">✕</button>')+'</div>';
+                else if(done) html='<span class="_seg-ok" title="'+esc('세그먼트 완료 · 더블클릭하면 CT와 함께 열립니다'+((st.warnings||[]).length?'\n엔진 경고 '+st.warnings.length+'건':''))+'">STL '+(st.count||'')+((st.warnings||[]).length?' ⚠':'')+'</span>';
+                else if(st.state==='failed') html='<button type="button" class="_seg-btn _seg-err" title="'+esc(st.error||'')+'">Segment 다시 시도</button>';
+                else html='<button type="button" class="_seg-btn" title="치아·턱뼈·신경관·상악동·기도를 STL 모델로 분리합니다(이 PC에서 실행)">Segment</button>';
+                if(ui.__html!==html){ ui.__html=html; ui.innerHTML=html; }
+            }
+            function paintKey(k){ document.querySelectorAll('._pt-file,._sr-file').forEach(el=>{ if(isCtCard(el) && keyOf(refOf(el))===k) paint(el); }); }
+            function set(ref, st){ const k=keyOf(ref), old=cache.get(k); if(st.state==='succeeded' && !st.thumb && old && old.thumb && !BUSY[old.state]) st.thumb=old.thumb; cache.set(k, st); paintKey(k); return old; }
+
+            // 그리드를 그린 직후 호출. 카드가 다시 그려져도 직전 상태를 먼저 칠하고, 실제 상태를 받아 갱신한다.
+            window._segDecorate = async function(grid){
+                try{ const els=[].slice.call(grid.querySelectorAll('._pt-file,._sr-file')).filter(isCtCard); if(!els.length) return;
+                    const A=api(); els.forEach(el=>{ if(A && !cache.has(keyOf(refOf(el)))) return; paint(el); });
+                    if(!A) return;
+                    const refs=[...new Map(els.map(el=>{ const r=refOf(el); return [keyOf(r),r]; })).values()];
+                    for(let i=0;i<refs.length;i+=50){ const part=refs.slice(i,i+50); const r=await A.status(part, true); if(!r||!r.ok) return;
+                        r.items.forEach((st,j)=>{ set(part[j], st); if(st.state==='succeeded' && !st.thumb) makeThumb(part[j]); }); }
+                }catch(e){ console.warn('[CT Segment] 카드 표시', e); }
+            };
+
+            async function start(ref){
+                const A=api(); if(!A){ showToast(window.rayApp?'앱을 최신 버전으로 업데이트하면 CT Segment를 쓸 수 있어요.':'CT Segment는 Alpha K PC 앱에서 실행할 수 있어요.'); return; }
+                const cur=cache.get(keyOf(ref)); if(cur && BUSY[cur.state]) return;
+                set(ref,{state:'preparing',percent:0,message:'엔진 준비 중'});
+                let r; try{ r=await A.start(ref); }catch(e){ r={ok:false,error:(e&&e.message)||e}; }
+                if(r && r.ok){ const now=cache.get(keyOf(ref)); if(!now || now.state==='preparing') set(ref,r); showToast('🧠 CT Segment를 시작했습니다. 다른 작업을 하셔도 계속 진행돼요.'); return; }
+                set(ref, cur||{state:'none'});
+                if(r && r.code==='no-engine'){
+                    if(!confirm('이 PC에서 CT Segment 엔진을 찾지 못했습니다.\n엔진 폴더(CT_Segment)를 직접 선택할까요?')) return;
+                    const p=await A.pickEngine(); if(p && p.ok) return start(ref); if(p && !p.canceled) showToast(p.error||'엔진 폴더를 확인해 주세요.'); return;
+                }
+                showToast('CT Segment를 시작하지 못했습니다: '+((r&&r.error)||'알 수 없는 오류'));
+            }
+            async function cancel(ref){ const A=api(); if(!A) return; const r=await A.cancel(ref); if(!r||!r.ok) showToast((r&&r.error)||'취소하지 못했습니다.'); }
+
+            // 완료된 STL 전체를 한 장면으로 렌더 → 카드 썸네일(한 번에 하나씩, 결과는 앱이 저장해 다음부터 즉시 표시)
+            const pending=new Set(); let chain=Promise.resolve();
+            function makeThumb(ref){ const k=keyOf(ref); if(pending.has(k)) return; pending.add(k);
+                chain=chain.then(()=>renderThumb(ref)).then(async url=>{ if(!url) return; const cur=cache.get(k); if(cur && cur.state==='succeeded'){ cur.thumb=url; paintKey(k); } await api().saveThumb(ref,url); })
+                    .catch(e=>console.warn('[CT Segment] 썸네일', e)).then(()=>pending.delete(k)); }
+            async function renderThumb(ref){
+                const A=api(); const res=await A.result(ref); if(!res||!res.ok) return '';
+                const ready=await new Promise(done=>{ try{ window.__loadThreeJs(()=>done(typeof THREE!=='undefined' && !!THREE.STLLoader)); }catch(_){ done(false); } }); if(!ready) return '';
+                const scene=new THREE.Scene(); scene.background=new THREE.Color(0x0b1220); const group=new THREE.Group(); scene.add(group); let renderer=null;
+                try{
+                    for(const a of res.artifacts){ if(a.structure==='root_canal'||a.structure==='airway') continue;   // 치아 속·목 안쪽 구조는 작은 썸네일에선 보이지 않아 생략
+                        const r=await A.read(ref,a.path); if(!r||!r.ok) continue; const u8=r.bytes; const g=new THREE.STLLoader().parse(u8.buffer.slice(u8.byteOffset,u8.byteOffset+u8.byteLength));
+                        const c=a.rgba||[.85,.85,.85,1], bone=(a.structure==='maxilla'||a.structure==='mandible'), alpha=bone?.38:(a.structure==='sinus'?.55:1);
+                        const m=new THREE.Mesh(g,new THREE.MeshPhongMaterial({color:new THREE.Color(c[0],c[1],c[2]),transparent:alpha<1,opacity:alpha,depthWrite:alpha===1,shininess:28,side:bone?THREE.FrontSide:THREE.DoubleSide})); m.renderOrder=bone?2:(alpha<1?1:0); group.add(m);
+                        await new Promise(r2=>setTimeout(r2,0)); }
+                    if(!group.children.length) return '';
+                    const box=new THREE.Box3().setFromObject(group), ctr=box.getCenter(new THREE.Vector3()), rad=box.getSize(new THREE.Vector3()).length()/2;
+                    scene.add(new THREE.AmbientLight(0xffffff,.55)); const dl=new THREE.DirectionalLight(0xffffff,.8); dl.position.set(-.6,-1.4,.9); scene.add(dl);
+                    const cam=new THREE.PerspectiveCamera(30,1,1,rad*20); cam.up.set(0,0,1);   // 환자 좌표(LPS): 위=+Z, 앞=-Y
+                    ctr.z-=rad*.13; const dir=new THREE.Vector3(-.55,-1,.12).normalize(); cam.position.copy(ctr).addScaledVector(dir,rad/Math.sin(15*Math.PI/180)*.86); cam.lookAt(ctr);
+                    renderer=new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true}); renderer.setSize(384,384); renderer.render(scene,cam);
+                    return renderer.domElement.toDataURL('image/jpeg',.88);
+                } finally { group.children.forEach(m=>{ m.geometry.dispose(); m.material.dispose(); }); if(renderer){ try{ renderer.forceContextLoss(); }catch(_){} renderer.dispose(); } }
+            }
+
+            // 뷰어로 보내는 CT payload에 완료된 STL을 함께 싣는다(없으면 기존 payload 그대로).
+            window._segAttach = async function(payload, rootId, pathArr){
+                const A=api(); if(!A || !payload || payload.type!=='RAYCLOUD_LOAD_DICOM' || !rootId) return payload;
+                try{
+                    const ref={ rootId:String(rootId), relDir:(pathArr||[]).filter(Boolean).join('/') };
+                    const res=await A.result(ref); if(!res||!res.ok) return payload;
+                    const ck='seg|'+res.jobId, bc=window.__rcBlobCache; if(bc && bc.has(ck)){ payload.seg=bc.get(ck); return payload; }
+                    const items=await _rcMapLimit(res.artifacts, 4, async a=>{ const r=await A.read(ref,a.path); if(!r||!r.ok) return null; return { url:_rcBlob(new Blob([r.bytes],{type:'model/stl'})), path:a.path, tooth:a.tooth, structure:a.structure, side:a.side }; });
+                    const ok=items.filter(Boolean), warnings=(res.warnings||[]).slice(); if(ok.length<items.length) warnings.push('STL '+(items.length-ok.length)+'개를 읽지 못했습니다.');
+                    if(ok.length){ payload.seg={ jobId:res.jobId, source:res.source, warnings:warnings, items:ok }; if(bc) bc.set(ck,payload.seg); }
+                    else showToast('세그먼트 STL을 읽지 못해 CT만 엽니다.');
+                }catch(e){ console.warn('[CT Segment] 뷰어 전달', e); showToast('세그먼트 STL을 읽지 못해 CT만 엽니다.'); }
+                return payload;
+            };
+            // 카드 메뉴(⋯/우클릭) 항목
+            window._segMenuItems = function(d){
+                const A=api(); if(!A || !d || d.cloud && !cache.has(keyOf(refOfDesc(d))) || !/\.dcm$/i.test(String(d.rpath||''))) return [];
+                const ref=refOfDesc(d), st=cache.get(keyOf(ref)); if(!st || st.state==='unavailable') return [];
+                if(BUSY[st.state]) return [{label:'⏹ CT Segment 취소', fn:()=>cancel(ref)}];
+                if(st.state==='succeeded') return [{label:'📁 STL 결과 폴더 열기', fn:async()=>{ const r=await A.openFolder(ref); if(!r||!r.ok) showToast((r&&r.error)||'폴더를 열지 못했습니다.'); }},{label:'🧠 CT Segment 다시 실행', fn:()=>start(ref)}];
+                return [{label:'🧠 CT Segment 실행', fn:()=>start(ref)}];
+            };
+            if(api()) api().onProgress(d=>{ if(!d) return; const ref={rootId:String(d.rootId),relDir:d.relDir||''}; const old=set(ref,d); if(BUSY[d.state] || (old && old.state===d.state)) return;
+                if(d.state==='succeeded'){ showToast('✅ CT Segment 완료 · STL '+d.count+'개'+((d.warnings||[]).length?' (경고 '+d.warnings.length+'건)':'')+' — 더블클릭하면 CT와 함께 열립니다.'); makeThumb(ref); }
+                else if(d.state==='failed') showToast('CT Segment 실패: '+(d.error||'알 수 없는 오류'));
+                else if(d.state==='cancelled') showToast('CT Segment를 취소했습니다.'); });
+        })();
+
         // 파일 하나를 뷰어 payload 로 만든다. DICOM 은 같은 폴더의 .dcm 전체를 한 시리즈로 보낸다.
         async function _rcPayloadFor(R, pathArr, fname, siblings){
             const lower = String(fname||'').toLowerCase();
@@ -6684,7 +6812,7 @@
                 const got = await _rcMapLimit(list, 6, n => _rcBlobFor(R, pathArr, n));
                 got.forEach(u => { if(u) urls.push(u); });
                 if(!urls.length) return null;
-                return { type:'RAYCLOUD_LOAD_DICOM', urls: urls, name: (list.length>1 ? ('CT Series ('+list.length+')') : fname), date:'' };
+                { const _pl={ type:'RAYCLOUD_LOAD_DICOM', urls: urls, name: (list.length>1 ? ('CT Series ('+list.length+')') : fname), date:'' }; let _rid=''; try{ _rid=localStorage.getItem('rc_active_root')||''; }catch(_){} return await window._segAttach(_pl, _rid, pathArr); }   // 🧠 세그먼트 STL이 있으면 함께
             }
             const url = await _rcBlobFor(R, pathArr, fname);
             if(!url) return null;
@@ -7786,7 +7914,7 @@
                                 const dcms=(names||[]).filter(n=>RC_DCM_RE.test(n)).sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})); const list=dcms.length?dcms:[fname];
                                 const urls=[]; for(const n of list){ try{ const f=await R.getFileAtRoot(ref.rootId, pathArr, n); if(f){ const u=URL.createObjectURL(f); urls.push(u); (window.__rcViewerUrls=window.__rcViewerUrls||[]).push(u); } }catch(_){} }
                                 if(!urls.length){ reply(null,'DICOM을 읽지 못했습니다(이 기기에 없는 폴더일 수 있음).'); return; }
-                                reply({ type:'RAYCLOUD_LOAD_DICOM', urls:urls, name:(list.length>1?('CT Series ('+list.length+')'):fname) }); return;
+                                reply(await window._segAttach({ type:'RAYCLOUD_LOAD_DICOM', urls:urls, name:(list.length>1?('CT Series ('+list.length+')'):fname) }, ref.rootId, pathArr)); return;
                             }
                             const f=await R.getFileAtRoot(ref.rootId, pathArr, fname);
                             if(!f){ reply(null,'파일을 찾지 못했습니다(이 기기에 없는 폴더일 수 있음).'); return; }
@@ -8843,6 +8971,7 @@
                     +'</div>';
                 }).join('');
                 grid.innerHTML=chipbar+secs;
+                window._segDecorate(grid);   // 🧠 CT 카드에 Segment 버튼/진행률/STL 썸네일
                 // 🏷 칩 필터(클라이언트) — 선택 모달리티만 표시, 빈 섹션 숨김
                 const _applyChip=()=>{ const cur=window.__ptChip||'All';
                     grid.querySelectorAll('._pt-sec').forEach(sec=>{ let vis=0; sec.querySelectorAll('._pt-file').forEach(el=>{ const mc=el.getAttribute('data-mchip')||'Others'; const show=(cur==='All'||mc===cur); el.style.display=show?'':'none'; if(show) vis++; }); sec.style.display=vis?'':'none'; });
@@ -9121,7 +9250,7 @@
                 const _rkeyNow=(roots||[]).filter(r=>r&&r.connected).map(r=>String(r.id)).sort().join(',');
                 const _htmlC=window.__sfRenderHtmlCache;
                 let _cachePaintedHtml='';
-                if(_htmlC && _htmlC.key===_rkeyNow && (Date.now()-_htmlC.at)<180000){ grid.innerHTML=_htmlC.html; _cachePaintedHtml=_htmlC.html; }
+                if(_htmlC && _htmlC.key===_rkeyNow && (Date.now()-_htmlC.at)<180000){ grid.innerHTML=_htmlC.html; _cachePaintedHtml=_htmlC.html; window._segDecorate(grid); }
                 else { const _sfWalkFresh=(function(){ try{ var c=window.__sfWalkCache; return !!(c && (Date.now()-c.at)<180000); }catch(_){ return false; } })(); if(!_sfWalkFresh) grid.innerHTML=bar+'<div style="padding:40px 20px;text-align:center;color:#9aa2ac;font-size:13px;display:flex;flex-direction:column;align-items:center;gap:12px;"><svg width="30" height="30" viewBox="0 0 50 50"><circle cx="25" cy="25" r="20" fill="none" stroke="#23262d" stroke-width="5"/><circle cx="25" cy="25" r="20" fill="none" stroke="#c4e000" stroke-width="5" stroke-linecap="round" stroke-dasharray="80 160"><animateTransform attributeName="transform" type="rotate" from="0 25 25" to="360 25 25" dur="0.85s" repeatCount="indefinite"/></circle></svg><div>모든 폴더에서 파일을 불러오는 중…</div></div>'; }
                 const _reconnect=async(rid)=>{ try{ if(R.setActiveRoot) await R.setActiveRoot(rid); const ok=R.ensureAccess?await R.ensureAccess():false; if(ok){ showToast('✅ 연결됨'); _sfRenderMergedLocal(ov); } else showToast('연결 권한이 거부되었습니다. 폴더를 다시 선택해 주세요.'); }catch(_){ showToast('재연결 실패'); } };
                 const wireBar=()=>{ grid.querySelectorAll('._ml-folder').forEach(el=>{ const rid=el.getAttribute('data-rootid'); const conn=el.getAttribute('data-conn')==='1';
@@ -9232,6 +9361,7 @@
                 const _finalHtml=bar+(all.length>=3000*Math.max(1,connRoots.length)?'<div style="font-size:12px;color:#94a3b8;margin:0 2px 8px;">일부 항목이 생략되었습니다.</div>':'')+body;
                 // ⚡ 캐시로 이미 '동일한' DOM을 즉시 그렸으면 재주입 생략 → 이중 리플로우(페이지 전환마다 버벅임) 제거. 내용이 바뀐 경우에만 교체.
                 if(!(_cachePaintedHtml && _cachePaintedHtml===_finalHtml)){ grid.innerHTML=_finalHtml; }
+                window._segDecorate(grid);   // 🧠 CT 카드에 Segment 버튼/진행률/STL 썸네일
                 try{ window.__sfRenderHtmlCache={ key:_wkey, at:Date.now(), html:_finalHtml }; }catch(_){}   // ⚡ 다음 재진입 즉시표시용 캐시
                 wireBar();
                 // 🏷 [디자인 통일: 환자뷰와 동일] 일반 유형/기간 필터줄은 숨기고 모달리티 칩으로 일원화
@@ -9663,6 +9793,7 @@
             window._sfBuildFileMenu = function(d, ctx){ ctx=ctx||{}; const onDone=ctx.onDone; const items=[]; const series=Number(d.series)||0;
                 const sel=(ctx.sel&&ctx.sel.length>1)?ctx.sel:[d]; const multi=sel.length>1;
                 items.push({label:'👁 미리보기', fn:()=>{ try{ window._sfOpenPmsFile(d); }catch(_){} }});
+                if(!multi) window._segMenuItems(d).forEach(x=>items.push(x));   // 🧠 CT Segment 실행/취소/결과 폴더
                 items.push({label:(multi?('📤 공유 ('+sel.length+'개)'):'📤 공유'), fn:()=>window._sfShareDesc(sel)});
                 if(window.RCFolder && window.RCFolder.revealAtRoot && !d.cloud) items.push({label:'📂 파일 위치 열기(탐색기)', fn:()=>window._sfRevealFile(d)});
                 items.push({label:'💾 다른 이름으로 저장하기', fn:()=>window._sfDownloadDesc(d)});
@@ -21246,6 +21377,7 @@ pdfjsScript,
             { k:['출금','정산','인출','정산지급','자동지급','계좌지급'], a:'🏦 정산 지급: 판매 대금은 구매확정 후 정산예정일(구매확정+3영업일 또는 배송완료+5영업일 중 빠른 날)이 되면 수수료(2.7%)를 제외한 금액이 가입 시 등록한 은행 계좌로 자동 입금됩니다. 별도 출금 신청이 필요 없어요. 지급 내역은 지갑의 거래/정산 내역에서 확인할 수 있습니다.' },
             { k:['카드등록','카드 등록','결제카드','카드 추가','카드없음','카드 안내','결제수단 등록'], a:'💳 카드 등록: 로그인하면 결제 카드 등록 안내가 떠요. [카드 등록하기]를 누르고 카드사 인증 창에서 카드 정보를 입력하면 끝! 등록만 하는 것이라 지금 청구되지 않아요. 나중에 하셔도 되고, 언제든 "내 지갑 ▸ + 카드 등록"에서 등록할 수 있습니다. 카드 정보는 서버에 저장되지 않고 카드사(PG)에서 안전하게 관리됩니다.' },
             { k:['공지','광고','배너','상단배너','공지사항','알림배너','마퀴','롤링','공지등록','광고등록'], a:'📢 [관리자] 공지·광고 배너: 화면 상단 중앙의 배너는 모든 사용자에게 보이는 공지/광고 영역이에요. 좌측 메뉴 "설정 ▸ 공지·광고"(관리자에게만 보임)에서 내용과 배경색·글자색을 바꿀 수 있고, 저장하면 즉시 모두에게 반영됩니다. 글씨가 길면 좌우로 자동 스크롤(마퀴)되어 읽기 편하게 표시되고, 마우스를 올리면 잠시 멈춰요. "배너 끄기(기본)"를 누르면 기본 안내 문구로 되돌아갑니다.' },
+            { k:['세그먼트','segment','ct segment','stl 만들','stl 변환','치아 분리','신경관','ct 분할','3d 모델 만들'], a:'🧠 CT Segment: CT 파일카드의 [Segment] 버튼을 누르면 치아·턱뼈·하치조신경관·근관·상악동·기도를 각각 STL 모델로 나눠 줍니다. Alpha K PC 앱에서만 되고, 영상은 외부로 보내지 않고 이 PC에서 처리해요. PC 성능에 따라 몇 분 걸리며 카드에 진행률이 표시되고 ✕로 취소할 수 있어요. 한 번에 CT 한 건씩 진행됩니다.\n\n완료되면 카드 썸네일이 STL 모델 장면으로 바뀌고, 더블클릭해 3D Viewer로 열면 CT와 STL이 같은 좌표로 겹쳐 보입니다. 구조별 표시는 치식 차트와 모델 목록에서 켜고 끌 수 있어요(턱뼈는 처음에 꺼져 있습니다). STL 파일은 카드 메뉴(⋯) ▸ "STL 결과 폴더 열기"에서 볼 수 있어요. 결과는 진단 보조용이니 원본 CT와 함께 확인해 주세요.' },
             { k:['통합검색','검색범위','상점검색','파일검색','회원검색','검색어디'], a:'🔎 검색 안내: "상점검색" 화면의 통합검색은 상점·상품만, "파일검색" 화면의 통합검색은 내 파일(공유폴더)만 찾습니다. 사람(회원) 검색은 메신저(채팅)에서만 담당해요. 상점검색에서 검색창을 비우고 다시 검색하면 전체 상점 목록으로 초기화됩니다.' },
             { k:['세금계산서 엑셀','일괄발급','국세청','홈택스','엑셀 내려받기','세금계산서 다운로드','대량발급'], a:'🧾 [관리자] 국세청 일괄발급 엑셀: 영업관리 ▸ 세금계산서 탭 ▸ "발행 이력"에서 월/상태로 조회한 뒤, "국세청 일괄발급" 옆에 건수(1~1000)를 입력하고 [📥 엑셀 내려받기]를 누르세요. 홈택스의 전자(세금)계산서 일괄발급(100건 초과) 양식 순서로 내려받아집니다. 홈택스 ▸ 계산서·영수증·카드 ▸ 일괄/공동매입분 발급에서 [엑셀양식 내려받기]로 공식 양식을 받아 7행부터 붙여넣어 올리면 됩니다.' },
             { k:['상점','브랜드','개설','만들','상점만들'], a:'🏪 상점 만들기: "내 상점"에서 브랜드(상호·카테고리·소개)를 만드세요. 기공소(치과기공소) 카테고리는 보철 품목·수가 관리가 함께 제공됩니다.' },
