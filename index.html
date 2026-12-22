@@ -20177,11 +20177,37 @@ pdfjsScript,
 
 
         // --- 🚀 우측 플로팅 메신저 서랍 구조 (친구목록 / 대화방 분리) ---
+        // 📐 [안전장치] 어떤 이유로든(이동 상태 잔존·캐시·레이아웃) 메신저가 화면 밖으로 나가면 실제 위치를 측정해 화면 안으로 끌어온다.
+        //    슬라이드 애니메이션(0.3s) 종료 후 측정하므로 기본 등장 애니메이션은 방해하지 않음.
+        window._msgrEnsureOnScreen = function(){
+            try{
+                const d=document.getElementById('messenger-drawer');
+                if(!d || !d.classList.contains('open')) return;
+                if(window.innerWidth < 700) return;   // 모바일 전체폭 제외
+                const margin=8;
+                const r=d.getBoundingClientRect();
+                if(!r || !r.width) return;
+                const w=Math.min(r.width, window.innerWidth - margin*2);
+                // 오른쪽으로 넘치거나 왼쪽이 음수면 전체가 보이도록 좌표 보정
+                if(r.right > window.innerWidth - margin + 1 || r.left < margin - 1){
+                    const left=Math.max(margin, Math.min(r.left, window.innerWidth - w - margin));
+                    d.style.right='auto'; d.style.left=left+'px';
+                    d.setAttribute('data-moved','1');
+                    window.__msgrPos={ x:left, y:(parseFloat(d.style.top)||Math.max(margin, r.top)||16) };
+                }
+            }catch(_){}
+        };
         function toggleMessengerDrawer() {
             const drawer = document.getElementById('messenger-drawer');
             if(drawer.classList.contains('open')) { drawer.classList.remove('open'); }
-            else { drawer.classList.add('open'); loadFriendList(); loadChatList(); switchDrawerTab('friends'); }
+            else { drawer.classList.add('open'); loadFriendList(); loadChatList(); switchDrawerTab('friends');
+                try{ setTimeout(window._msgrEnsureOnScreen, 380); setTimeout(window._msgrEnsureOnScreen, 820); }catch(_){}
+            }
         }
+        // 창 크기/모니터 변경 시에도 화면 밖이면 보정
+        try{ window.addEventListener('resize', function(){ try{ window._msgrEnsureOnScreen && window._msgrEnsureOnScreen(); }catch(_){} }); }catch(_){}
+        // 📐 로드 직후 자가보정 — 리로드 없이 '이미 열려 화면 밖에 있던' 서랍도 끌어옴(여러 번 시도해 레이아웃 확정 후 확실히 교정)
+        try{ [600,1200,2200].forEach(function(t){ setTimeout(function(){ try{ window._msgrEnsureOnScreen && window._msgrEnsureOnScreen(); }catch(_){} }, t); }); }catch(_){}
         // 🖱 메신저 바깥(백드롭) 클릭 시 닫기 — X와 동일. 위에 뜬 오버레이(z100000)는 백드롭(z4000) 위라 영향 없음.
         (function _setupMsgrBackdrop(){
             try {
@@ -20193,7 +20219,7 @@ pdfjsScript,
                     bd.style.cssText = 'display:none;position:fixed;inset:0;z-index:4000;background:transparent;pointer-events:none;';
                     document.body.appendChild(bd);
                 }
-                const sync = function(){ bd.style.display = drawer.classList.contains('open') ? 'block' : 'none'; };
+                const sync = function(){ const op = drawer.classList.contains('open'); bd.style.display = op ? 'block' : 'none'; if(op){ try{ setTimeout(window._msgrEnsureOnScreen, 380); setTimeout(window._msgrEnsureOnScreen, 820); }catch(_){} } };
                 new MutationObserver(sync).observe(drawer, { attributes:true, attributeFilter:['class'] });
                 sync();
             } catch(_){}
