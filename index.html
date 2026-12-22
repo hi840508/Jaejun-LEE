@@ -1887,6 +1887,20 @@
     ._seg-btn._seg-err{ background:#dc2626; color:#fff; }
     ._seg-ui:has(._seg-ok){ top:34px; bottom:auto; }
     ._seg-ok{ border-radius:999px; background:rgba(11,13,16,.82); color:#c4e000; font-size:10px; font-weight:800; line-height:1; padding:5px 9px; }
+    ._seg-okb{ border:none; font-family:inherit; cursor:pointer; } ._seg-okb:hover{ background:#0b0d10; } ._seg-okb:focus-visible{ outline:2px solid #fff; outline-offset:2px; }
+    ._segp-bg{ position:fixed; inset:0; z-index:9000; background:rgba(0,0,0,.55); display:flex; align-items:center; justify-content:center; padding:16px; }
+    ._segp{ width:min(460px,100%); max-height:calc(100dvh - 32px); display:flex; flex-direction:column; background:#14171c; color:#e7e9ec; border:1px solid #2a303a; border-radius:16px; overflow:hidden; font-family:inherit; }
+    ._segp-h{ display:flex; align-items:flex-start; justify-content:space-between; gap:12px; padding:16px 12px 12px 18px; } ._segp-h b{ display:block; font-size:16px; } ._segp-h small{ display:block; margin-top:3px; color:#97a1ad; font-size:12px; word-break:break-all; }
+    ._segp-c{ width:32px; height:32px; flex:none; border:none; border-radius:8px; background:transparent; color:#c7cdd4; font-size:14px; cursor:pointer; } ._segp-c:hover{ background:#232831; }
+    ._segp-l{ overflow:auto; padding:0 10px; } ._segp-r{ position:relative; display:flex; align-items:center; gap:10px; min-height:46px; padding:6px 8px; border-radius:10px; overflow:hidden; }
+    ._segp-r + ._segp-r{ margin-top:2px; } ._segp-r.run{ background:#1d222a; } @media (prefers-reduced-motion:no-preference){ ._segp-r.run>i, ._seg-run>i{ animation:_segpulse 1.1s ease-in-out infinite alternate; } } @keyframes _segpulse{ to{ opacity:.45; } }
+    ._segp-r > i{ position:absolute; inset:0 auto 0 0; background:rgba(196,224,0,.2); transition:width .4s; } ._segp-r > :not(i){ position:relative; }
+    ._segp-n{ flex:0 0 58px; font-size:14px; font-weight:800; } ._segp-s{ flex:1; min-width:0; font-size:12.5px; color:#97a1ad; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-variant-numeric:tabular-nums; }
+    ._segp-r.run ._segp-s{ color:#fff; } ._segp-r.ok ._segp-s{ color:#c4e000; } ._segp-r.err ._segp-s{ color:#ff9a9a; white-space:normal; }
+    ._segp-r button, ._segp-all{ flex:none; border:1px solid #39414d; border-radius:999px; background:transparent; color:#e7e9ec; font:700 12.5px/1 inherit; font-family:inherit; padding:8px 14px; cursor:pointer; } ._segp-r button:hover{ background:#262c36; }
+    ._segp-r button.go, ._segp-all[data-op="start"]{ background:#c4e000; border-color:#c4e000; color:#0b0d10; } ._segp-r button.go:hover, ._segp-all[data-op="start"]:hover{ background:#d6f21a; }
+    ._segp button:focus-visible{ outline:2px solid #fff; outline-offset:2px; } ._segp-all:disabled{ opacity:.5; cursor:default; }
+    ._segp-f{ display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 18px 16px; } ._segp-f span{ color:#97a1ad; font-size:12px; }
     ._seg-run{ position:relative; flex:1; min-width:0; height:24px; border-radius:999px; overflow:hidden; background:rgba(11,13,16,.88); color:#fff; font-size:10.5px; font-weight:800; display:flex; align-items:center; }
     ._seg-run i{ position:absolute; inset:0 auto 0 0; background:rgba(196,224,0,.42); transition:width .4s; } ._seg-run span{ position:relative; flex:1; padding-left:10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
     ._seg-x{ position:relative; flex:none; width:26px; height:24px; border:none; background:transparent; color:#fff; font-size:11px; cursor:pointer; }
@@ -5824,7 +5838,7 @@
         })();
 
         // 공유폴더 설정 패널(사이드바 "공유폴더" 버튼 → 여기)
-        // 📁 공유폴더 = RAYCloud식 전체화면 갤러리(썸네일·다중선택·미리보기·친구/채팅 골라 보내기)
+        // 📁 공유폴더 = Alpha K식 전체화면 갤러리(썸네일·다중선택·미리보기·친구/채팅 골라 보내기)
         const _sfEsc=(s)=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
         const _sfIcon=(mime,fn)=>{ mime=mime||''; fn=fn||''; if(mime.indexOf('image/')===0) return '🖼️'; if(mime.indexOf('video/')===0) return '🎬'; if(mime==='application/pdf') return '📄'; if(mime==='application/dicom'||/\.dcm$/i.test(fn)) return '🩻'; if(mime.indexOf('model/')===0||/\.(stl|ply|obj)$/i.test(fn)) return '🧊'; return '📎'; };
         // 🗂 윈도우 탐색기식 파일 아이콘 — 미리보기(썸네일) 안 되는 형식은 '문서 페이지 + 확장자 배지'로 표시
@@ -6692,26 +6706,30 @@
             const refOfDesc = d => { const p=String((d&&d.rpath)||'').split('/'); p.pop(); return { rootId:String((d&&d.rootId)||''), relDir:p.join('/') }; };
             const isCtCard = el => el.getAttribute('data-mchip')==='CT' && /\.dcm$/i.test(el.getAttribute('data-fname')||'') && !(el.classList.contains('_sr-file') && el.getAttribute('data-cloud')==='1');
 
+            // 구조 목록(실행 순서) — need: 치아 결과가 필요한 구조(없으면 엔진이 치아를 먼저 계산하고, 다음부터 재사용)
+            const KINDS=[['individual_teeth','치아','치아를 하나씩 분리'],['nerve','신경관','하치조신경관 좌·우'],['mandible','하악골','아래턱뼈',1],['maxilla','상악골','위턱뼈',1],['sinus','상악동','좌·우 상악동'],['airway','기도','인두 기도'],['root_canal','근관','치아 속 근관',1]];
+            const NAME=Object.fromEntries(KINDS.map(k=>[k[0],k[1]]));
             const partOf = m => { m=String(m||'').toLowerCase().replace(/_/g,' '); const t=[['root canal','근관'],['mandible','하악골'],['maxilla','상악골'],['sinus','상악동'],['nerve','신경관'],['alveolar','신경관'],['airway','기도'],['pharynx','기도'],['tooth','치아'],['teeth','치아']].find(x=>m.indexOf(x[0])>=0); return t?' · '+t[1]:''; };   // 엔진 메시지 → 지금 처리 중인 구조
             function paint(el){
                 const box=el.querySelector('._pt-thumb'); if(!box) return; const ref=refOf(el), st=cache.get(keyOf(ref))||{state:'none'};
                 let ui=box.querySelector('._seg-ui'), th=box.querySelector('._seg-thumb');
                 const done=st.state==='succeeded';
-                if(done && st.thumb){ if(!th){ th=document.createElement('div'); th.className='_seg-thumb'; box.appendChild(th); } if(th.__src!==st.thumb){ th.__src=st.thumb; th.style.backgroundImage='url('+st.thumb+')'; } }
+                if((done||(st.count&&st.thumb)) && st.thumb){ if(!th){ th=document.createElement('div'); th.className='_seg-thumb'; box.appendChild(th); } if(th.__src!==st.thumb){ th.__src=st.thumb; th.style.backgroundImage='url('+st.thumb+')'; } }
                 else if(th) th.remove();
                 if(st.state==='unavailable'){ if(ui) ui.remove(); return; }
                 if(!ui){ ui=document.createElement('div'); ui.className='_seg-ui'; box.appendChild(ui);
                     ['dblclick','mousedown','pointerdown'].forEach(n=>ui.addEventListener(n,e=>e.stopPropagation()));
-                    ui.addEventListener('click',e=>{ e.stopPropagation(); e.preventDefault(); const b=e.target.closest('button'); if(!b) return; if(b.classList.contains('_seg-x')) cancel(ref); else start(ref); }); }
+                    ui.addEventListener('click',e=>{ e.stopPropagation(); e.preventDefault(); const b=e.target.closest('button'); if(!b) return; if(b.classList.contains('_seg-x')) cancel(ref); else if(api()&&api().parts) openPanel(ref); else start(ref); }); }
                 let html;
-                if(BUSY[st.state]) html='<div class="_seg-run" title="이 PC에서 CT를 구조별로 분리하는 중입니다"><i style="width:'+(st.percent||0)+'%"></i><span>'+(st.state==='cancelling'?'취소 중':(st.percent||0)+'%'+(partOf(st.message)||((st.percent||0)<5?' · 준비 중':'')))+'</span>'+(st.state==='cancelling'?'':'<button type="button" class="_seg-x" title="세그먼트 취소" aria-label="세그먼트 취소">✕</button>')+'</div>';
+                if(BUSY[st.state]) html='<div class="_seg-run" title="이 PC에서 CT를 구조별로 분리하는 중입니다"><i style="width:'+(st.percent||0)+'%"></i><span>'+(st.state==='cancelling'?'취소 중':(st.percent||0)+'%'+((st.current&&NAME[st.current]?' · '+NAME[st.current]:'')||partOf(st.message)||((st.percent||0)<5?' · 준비 중':'')))+'</span>'+(st.state==='cancelling'?'':'<button type="button" class="_seg-x" title="세그먼트 취소" aria-label="세그먼트 취소">✕</button>')+'</div>';
+                else if(done && api() && api().parts) html='<button type="button" class="_seg-ok _seg-okb" title="'+esc('구조별 세그먼트 보기·추가 실행'+((st.warnings||[]).length?'\n엔진 경고 '+st.warnings.length+'건':''))+'">STL '+(st.count||'')+((st.warnings||[]).length?' ⚠':'')+'</button>';
                 else if(done) html='<span class="_seg-ok" title="'+esc('세그먼트 완료 · 더블클릭하면 CT와 함께 열립니다'+((st.warnings||[]).length?'\n엔진 경고 '+st.warnings.length+'건':''))+'">STL '+(st.count||'')+((st.warnings||[]).length?' ⚠':'')+'</span>';
                 else if(st.state==='failed') html='<button type="button" class="_seg-btn _seg-err" title="'+esc(st.error||'')+'">Segment 다시 시도</button>';
                 else html='<button type="button" class="_seg-btn" title="치아·턱뼈·신경관·상악동·기도를 STL 모델로 분리합니다(이 PC에서 실행)">Segment</button>';
                 if(ui.__html!==html){ ui.__html=html; ui.innerHTML=html; }
             }
             function paintKey(k){ document.querySelectorAll('._pt-file,._sr-file').forEach(el=>{ if(isCtCard(el) && keyOf(refOf(el))===k) paint(el); }); }
-            function set(ref, st){ const k=keyOf(ref), old=cache.get(k); if(st.state==='succeeded' && !st.thumb && old && old.thumb && !BUSY[old.state]) st.thumb=old.thumb; cache.set(k, st); paintKey(k); return old; }
+            function set(ref, st){ const k=keyOf(ref), old=cache.get(k); if(st.state==='succeeded' && !st.thumb && old && old.thumb && !BUSY[old.state]) st.thumb=old.thumb; cache.set(k, st); paintKey(k); if(panel && keyOf(panel.ref)===k) drawPanel(); tellViewers(ref, st); return old; }
 
             // 그리드를 그린 직후 호출. 카드가 다시 그려져도 직전 상태를 먼저 칠하고, 실제 상태를 받아 갱신한다.
             window._segDecorate = async function(grid){
@@ -6724,25 +6742,55 @@
                 }catch(e){ console.warn('[CT Segment] 카드 표시', e); }
             };
 
-            async function start(ref){
+            // 🧩 구조별 실행 창 — 구조마다 [실행]·[취소]·[다시], 끝난 구조는 바로 쌓인다.
+            let panel=null;   // {el, ref}
+            function closePanel(){ if(!panel) return; document.removeEventListener('keydown',panel.esc,true); panel.el.remove(); const b=panel.back; panel=null; try{ b&&b.focus&&b.focus(); }catch(_){} }
+            function openPanel(ref){ closePanel();
+                const el=document.createElement('div'); el.className='_segp-bg';
+                el.innerHTML='<div class="_segp" role="dialog" aria-modal="true" aria-label="CT Segment"><div class="_segp-h"><div><b>CT Segment</b><small></small></div><button type="button" class="_segp-c" aria-label="닫기">✕</button></div><div class="_segp-l"></div><div class="_segp-f"><span></span><button type="button" class="_segp-all"></button></div></div>';
+                const esc2=e=>{ if(e.key==='Escape'){ e.stopPropagation(); closePanel(); } };
+                panel={el:el,ref:ref,esc:esc2,back:document.activeElement}; document.body.appendChild(el); document.addEventListener('keydown',esc2,true);
+                el.addEventListener('click',e=>{ if(e.target===el||e.target.closest('._segp-c')) return closePanel();
+                    const b=e.target.closest('button[data-k]'); if(b){ if(b.getAttribute('data-op')==='cancel') cancel(ref,[b.getAttribute('data-k')]); else start(ref,[b.getAttribute('data-k')]); return; }
+                    const all=e.target.closest('._segp-all'); if(all){ if(all.getAttribute('data-op')==='cancel') cancel(ref); else start(ref,KINDS.map(k=>k[0]).filter(k=>!((cache.get(keyOf(ref))||{}).parts||{})[k])); } });
+                drawPanel(); el.querySelector('._segp-c').focus(); }
+            function drawPanel(){ if(!panel) return; const st=cache.get(keyOf(panel.ref))||{}, parts=st.parts||{}, errs=st.errors||{}, q=st.queue||[], busy=!!BUSY[st.state], teeth=!!parts.individual_teeth;
+                const html=KINDS.map(k=>{ const id=k[0], cur=st.current===id, wait=q.indexOf(id)>=0, p=parts[id]; let sub=k[2], btn='', cls='';
+                    if(cur){ cls=' run'; sub=st.state==='cancelling'?'취소하는 중…':(st.partPercent?st.partPercent+'%':(st.message&&/엔진/.test(st.message)?st.message:'준비 중')); btn=st.state==='cancelling'?'':'<button type="button" data-op="cancel" data-k="'+id+'">취소</button>'; }
+                    else if(wait){ cls=' wait'; sub='대기 중'; btn='<button type="button" data-op="cancel" data-k="'+id+'">취소</button>'; }
+                    else if(p){ cls=' ok'; sub='완료 · STL '+p.count+'개'+(errs[id]?' · 다시 실행은 실패':''); btn='<button type="button" data-k="'+id+'">다시</button>'; }
+                    else if(errs[id]){ cls=' err'; sub=errs[id]; btn='<button type="button" data-k="'+id+'">다시 시도</button>'; }
+                    else { if(k[3]&&!teeth) sub+=' · 치아 분석이 함께 실행돼요'; btn='<button type="button" class="go" data-k="'+id+'">실행</button>'; }
+                    return '<div class="_segp-r'+cls+'">'+(cur?'<i style="width:'+(st.partPercent||0)+'%"></i>':'')+'<span class="_segp-n">'+k[1]+'</span><span class="_segp-s" title="'+esc(sub)+'">'+esc(sub)+'</span>'+btn+'</div>'; }).join('');
+                const L=panel.el.querySelector('._segp-l'); if(L.__h!==html){ const a=document.activeElement, fk=a&&L.contains(a)&&a.getAttribute('data-k'); L.__h=html; L.innerHTML=html; if(fk){ const n=L.querySelector('button[data-k="'+fk+'"]'); (n||panel.el.querySelector('._segp-c')).focus(); } }
+                const left=KINDS.filter(k=>!parts[k[0]]).length, all=panel.el.querySelector('._segp-all');
+                all.textContent=busy?'모두 취소':left===KINDS.length?'전체 실행':'남은 구조 모두 실행'; all.setAttribute('data-op',busy?'cancel':'start'); all.style.display=(!busy&&!left)?'none':''; all.disabled=st.state==='cancelling'&&!q.length;
+                panel.el.querySelector('._segp-h small').textContent=panel.ref.relDir||''; panel.el.querySelector('._segp-f span').textContent='이 PC에서만 처리합니다'; }
+
+            async function start(ref, segments, force){
                 const A=api(); if(!A){ showToast(window.rayApp?'앱을 최신 버전으로 업데이트하면 CT Segment를 쓸 수 있어요.':'CT Segment는 Alpha K PC 앱에서 실행할 수 있어요.'); return; }
-                const cur=cache.get(keyOf(ref)); if(cur && BUSY[cur.state]) return;
-                set(ref,{state:'preparing',percent:0,message:'엔진 준비 중'});
-                let r; try{ r=await A.start(ref); }catch(e){ r={ok:false,error:(e&&e.message)||e}; }
-                if(r && r.ok){ const now=cache.get(keyOf(ref)); if(!now || now.state==='preparing') set(ref,r); showToast('🧠 CT Segment를 시작했습니다. 다른 작업을 하셔도 계속 진행돼요.'); return; }
+                const cur=cache.get(keyOf(ref)); if(cur && BUSY[cur.state] && !A.parts) return;
+                if(!A.parts || !cur || !BUSY[cur.state]) set(ref,Object.assign({},cur,{state:'preparing',percent:0,message:'엔진 준비 중',queue:segments||[]}));
+                let r; try{ r=await A.start(ref, segments, force); }catch(e){ r={ok:false,error:(e&&e.message)||e}; }
+                if(r && r.ok){ const now=cache.get(keyOf(ref)); if(!now || now.state==='preparing') set(ref,r); if(!(cur&&BUSY[cur.state])) showToast('🧠 CT Segment를 시작했습니다. 다른 작업을 하셔도 계속 진행돼요.'); return r; }
                 set(ref, cur||{state:'none'});
+                if(r && r.code==='low-memory'){ if(confirm(r.error+'\n그래도 지금 실행할까요?')) return start(ref, segments, true); return r; }
                 if(r && r.code==='no-engine'){
                     if(!confirm('이 PC에서 CT Segment 엔진을 찾지 못했습니다.\n엔진 폴더(CT_Segment)를 직접 선택할까요?')) return;
                     const p=await A.pickEngine(); if(p && p.ok) return start(ref); if(p && !p.canceled) showToast(p.error||'엔진 폴더를 확인해 주세요.'); return;
                 }
                 showToast('CT Segment를 시작하지 못했습니다: '+((r&&r.error)||'알 수 없는 오류'));
             }
-            async function cancel(ref){ const A=api(); if(!A) return; const r=await A.cancel(ref); if(!r||!r.ok) showToast((r&&r.error)||'취소하지 못했습니다.'); }
+            async function cancel(ref, segments){ const A=api(); if(!A) return; const r=await A.cancel(ref, segments); if(!r||!r.ok) showToast((r&&r.error)||'취소하지 못했습니다.'); }
+
+            let asking=false;
+            async function noEngine(ref, d){ if(asking) return; asking=true; try{ const err=Object.values(d.errors||{})[0]||'CT Segment 엔진을 준비하지 못했습니다.';
+                if(!confirm(err+'\n\n엔진 폴더(CT_Segment)를 직접 선택할까요?')) return; const p=await api().pickEngine(); if(p&&p.ok) start(ref,Object.keys(d.errors||{})); else if(p&&!p.canceled) showToast(p.error||'엔진 폴더를 확인해 주세요.'); } finally{ asking=false; } }
 
             // 완료된 STL 전체를 한 장면으로 렌더 → 카드 썸네일(한 번에 하나씩, 결과는 앱이 저장해 다음부터 즉시 표시)
             const pending=new Set(); let chain=Promise.resolve();
             function makeThumb(ref){ const k=keyOf(ref); if(pending.has(k)) return; pending.add(k);
-                chain=chain.then(()=>renderThumb(ref)).then(async url=>{ if(!url) return; const cur=cache.get(k); if(cur && cur.state==='succeeded'){ cur.thumb=url; paintKey(k); } await api().saveThumb(ref,url); })
+                chain=chain.then(()=>renderThumb(ref)).then(async url=>{ if(!url) return; const cur=cache.get(k); if(cur && (cur.state==='succeeded'||cur.count)){ cur.thumb=url; paintKey(k); } await api().saveThumb(ref,url,cur&&cur.rev); })
                     .catch(e=>console.warn('[CT Segment] 썸네일', e)).then(()=>pending.delete(k)); }
             async function renderThumb(ref){
                 const A=api(); const res=await A.result(ref); if(!res||!res.ok) return '';
@@ -6764,15 +6812,34 @@
                 } finally { group.children.forEach(m=>{ m.geometry.dispose(); m.material.dispose(); }); if(renderer){ try{ renderer.forceContextLoss(); }catch(_){} renderer.dispose(); } }
             }
 
+            async function readItems(ref, res){ const A=api();
+                const items=await _rcMapLimit(res.artifacts, 4, async a=>{ const r=await A.read(ref,a.path); if(!r||!r.ok) return null; return { url:_rcBlob(new Blob([r.bytes],{type:'model/stl'})), path:a.path, tooth:a.tooth, structure:a.structure, side:a.side }; });
+                const ok=items.filter(Boolean), warnings=(res.warnings||[]).slice(); if(ok.length<items.length) warnings.push('STL '+(items.length-ok.length)+'개를 읽지 못했습니다.'); return {ok,warnings}; }
+            // 🖥 뷰어 ↔ 앱 중계: 뷰어의 Segment 창이 보낸 요청을 앱에 넘기고, 진행 상태와 새로 끝난 구조의 STL을 돌려준다.
+            const viewers=new Map();   // keyOf(ref) → Set<Window>
+            const lite=st=>{ const o=Object.assign({},st); delete o.thumb; return o; };
+            function tellViewers(ref, st){ const set=viewers.get(keyOf(ref)); if(!set) return; set.forEach(w=>{ try{ if(w.closed) return set.delete(w); w.postMessage({type:'RAYCLOUD_SEG_STATE',ref:ref,st:lite(st)},location.origin); }catch(_){ set.delete(w); } }); }
+            async function sendPart(ref, kind, only){ const wins=only?[only]:[...(viewers.get(keyOf(ref))||[])]; if(!wins.length) return;
+                try{ const res=await api().result(ref,[kind]); if(!res||!res.ok||!res.artifacts.length) return; const {ok,warnings}=await readItems(ref,res);
+                    if(ok.length) wins.forEach(w=>{ try{ w.postMessage({type:'RAYCLOUD_LOAD_SEG',ref:ref,kind:kind,seg:{jobId:res.jobId,source:res.source,warnings:warnings,items:ok}},location.origin); }catch(_){} }); }
+                catch(e){ console.warn('[CT Segment] 뷰어로 결과 전달', e); } }
+            window.addEventListener('message', async ev=>{ const d=ev.data; if(!d || d.type!=='RAYCLOUD_SEG' || ev.origin!==location.origin || !ev.source || !d.ref) return;
+                const A=api(), ref={rootId:String(d.ref.rootId||''),relDir:String(d.ref.relDir||'')}; if(!A||!A.parts||!ref.rootId) return;
+                const k=keyOf(ref); if(!viewers.has(k)) viewers.set(k,new Set()); viewers.get(k).add(ev.source);
+                const kinds=Array.isArray(d.segments)?d.segments.filter(x=>NAME[x]):undefined;
+                if(d.op==='start'){ const r=await A.start(ref,kinds,!!d.force); if(r&&!r.ok) ev.source.postMessage({type:'RAYCLOUD_SEG_STATE',ref:ref,problem:{error:r.error,code:r.code||''},segments:kinds},location.origin); }
+                else if(d.op==='cancel') await A.cancel(ref,kinds);
+                else if(d.op==='status'){ const r=await A.status([ref],false); if(r&&r.ok) set(ref,r.items[0]); } });
+
             // 뷰어로 보내는 CT payload에 완료된 STL을 함께 싣는다(없으면 기존 payload 그대로).
             window._segAttach = async function(payload, rootId, pathArr){
                 const A=api(); if(!A || !payload || payload.type!=='RAYCLOUD_LOAD_DICOM' || !rootId) return payload;
                 try{
                     const ref={ rootId:String(rootId), relDir:(pathArr||[]).filter(Boolean).join('/') };
+                    if(A.parts) payload.segRef=ref;   // 뷰어 안에서도 이 CT를 구조별로 세그먼트할 수 있게 출처를 알려 준다
                     const res=await A.result(ref); if(!res||!res.ok) return payload;
                     const ck='seg|'+res.jobId, bc=window.__rcBlobCache; if(bc && bc.has(ck)){ payload.seg=bc.get(ck); return payload; }
-                    const items=await _rcMapLimit(res.artifacts, 4, async a=>{ const r=await A.read(ref,a.path); if(!r||!r.ok) return null; return { url:_rcBlob(new Blob([r.bytes],{type:'model/stl'})), path:a.path, tooth:a.tooth, structure:a.structure, side:a.side }; });
-                    const ok=items.filter(Boolean), warnings=(res.warnings||[]).slice(); if(ok.length<items.length) warnings.push('STL '+(items.length-ok.length)+'개를 읽지 못했습니다.');
+                    const {ok,warnings}=await readItems(ref,res);
                     if(ok.length){ payload.seg={ jobId:res.jobId, source:res.source, warnings:warnings, items:ok }; if(bc) bc.set(ck,payload.seg); }
                     else showToast('세그먼트 STL을 읽지 못해 CT만 엽니다.');
                 }catch(e){ console.warn('[CT Segment] 뷰어 전달', e); showToast('세그먼트 STL을 읽지 못해 CT만 엽니다.'); }
@@ -6782,11 +6849,19 @@
             window._segMenuItems = function(d){
                 const A=api(); if(!A || !d || d.cloud && !cache.has(keyOf(refOfDesc(d))) || !/\.dcm$/i.test(String(d.rpath||''))) return [];
                 const ref=refOfDesc(d), st=cache.get(keyOf(ref)); if(!st || st.state==='unavailable') return [];
-                if(BUSY[st.state]) return [{label:'⏹ CT Segment 취소', fn:()=>cancel(ref)}];
-                if(st.state==='succeeded') return [{label:'📁 STL 결과 폴더 열기', fn:async()=>{ const r=await A.openFolder(ref); if(!r||!r.ok) showToast((r&&r.error)||'폴더를 열지 못했습니다.'); }},{label:'🧠 CT Segment 다시 실행', fn:()=>start(ref)}];
-                return [{label:'🧠 CT Segment 실행', fn:()=>start(ref)}];
+                if(BUSY[st.state]) return (A.parts?[{label:'🧠 CT Segment 진행 보기', fn:()=>openPanel(ref)}]:[]).concat([{label:'⏹ CT Segment 취소', fn:()=>cancel(ref)}]);
+                if(st.state==='succeeded') return [{label:'📁 STL 결과 폴더 열기', fn:async()=>{ const r=await A.openFolder(ref); if(!r||!r.ok) showToast((r&&r.error)||'폴더를 열지 못했습니다.'); }},A.parts?{label:'🧠 CT Segment 구조별 실행', fn:()=>openPanel(ref)}:{label:'🧠 CT Segment 다시 실행', fn:()=>start(ref)}];
+                return [{label:'🧠 CT Segment 실행', fn:()=>A.parts?openPanel(ref):start(ref)}];
             };
-            if(api()) api().onProgress(d=>{ if(!d) return; const ref={rootId:String(d.rootId),relDir:d.relDir||''}; const old=set(ref,d); if(BUSY[d.state] || (old && old.state===d.state)) return;
+            if(api()) api().onProgress(d=>{ if(!d) return; const ref={rootId:String(d.rootId),relDir:d.relDir||''}; const old=set(ref,d);
+                if(d.parts){   // 구조별 실행: 한 구조가 끝날 때마다 알림
+                    if(d.code==='no-engine'){ noEngine(ref, d); return; }
+                    const nm=NAME[d.finished]; if(!nm) return;
+                    if(d.failed){ showToast('CT Segment · '+nm+' 실패: '+((d.errors||{})[d.finished]||'알 수 없는 오류')); if(!BUSY[d.state] && d.count) makeThumb(ref); return; }
+                    if(d.cancelled){ if(!BUSY[d.state]){ showToast('CT Segment를 취소했습니다.'+(d.count?' 끝난 구조는 그대로 있어요.':'')); if(d.count) makeThumb(ref); } return; }
+                    sendPart(ref, d.finished); makeThumb(ref);
+                    showToast('✅ '+nm+' 세그먼트 완료'+(BUSY[d.state]?' · 다음 구조를 진행합니다.':' — 더블클릭하면 CT와 함께 열립니다.')); return; }
+                if(BUSY[d.state] || (old && old.state===d.state)) return;
                 if(d.state==='succeeded'){ showToast('✅ CT Segment 완료 · STL '+d.count+'개'+((d.warnings||[]).length?' (경고 '+d.warnings.length+'건)':'')+' — 더블클릭하면 CT와 함께 열립니다.'); makeThumb(ref); }
                 else if(d.state==='failed') showToast('CT Segment 실패: '+(d.error||'알 수 없는 오류'));
                 else if(d.state==='cancelled') showToast('CT Segment를 취소했습니다.'); });
@@ -10364,7 +10439,7 @@
                 }, 25000);
             } catch(_){}
             _postAuthToParent(data);   // ★Alpha K 일원화★ 부모 앱에 로그인 상태 통지(세션복원 포함 — 모든 로그인이 여기로 수렴)
-            // 🖥 RAY 데스크톱 앱에서 실행 중이면 앱(메인)을 Alpha K에 연결 → 원격제어 '입력 주입' 활성화(설치형 앱 = 제어까지 가능)
+            // 🖥 데스크톱 앱에서 실행 중이면 앱(메인)을 Alpha K에 연결 → 원격제어 '입력 주입' 활성화(설치형 앱 = 제어까지 가능)
             try { if(window.rayApp && window.rayApp.link){ window.rayApp.link(data.token || window.EARTH_TOKEN || localStorage.getItem('earth_token') || '', data.name); } } catch(_){}
             // 🔐 [웹·앱 통일] 앱이 기기토큰을 지원하면: 단일세션 예외인 '상주 device 토큰'을 발급받아 메인프로세스에 영속 저장 +
             //    현재 세션토큰을 그걸로 교체 → 이후 브라우저에 로그인해도 앱은 같은 계정 유지(환자리스트 통일). 이미 device로 로그인이면 생략.
@@ -15632,7 +15707,7 @@
         //   역할: 요청자(A)=제어측(controller), 수락자(B)=피제어측(host, 화면 공유 + 입력 수신).
         //   경로: B로컬서버 화면캡처 → B부모(appSocket) → B이프레임 → Alpha K릴레이(rc_signal) → A이프레임 → A부모(큰 화면 렌더)
         //         A입력(비율좌표) → A이프레임 → Alpha K릴레이 → B이프레임 → B부모 → B로컬서버(마우스/키보드 주입)
-        //   부모(RAYCloud)가 없는 단독 접속(earth.rayaox.com)에서는 로컬 제어 불가 → 안내만.
+        //   부모(Alpha K)가 없는 단독 접속(earth.rayaox.com)에서는 로컬 제어 불가 → 안내만.
         // ============================================================================
         window._rc = { active:false, role:null, peer:null, room:null };
         function _rcEmbedded(){ return (window.parent && window.parent !== window); }
@@ -15653,8 +15728,8 @@
         };
 
         // 수락자(B) = 피제어측: 내 화면을 공유하고 상대의 입력을 받는다.
-        //   ★Alpha K 직결 방식★ — 부모(RAYCloud 앱)가 아니라 '내 로컬 서버(내 개인룸의 직결 서버)'에게
-        //   호스팅을 지시한다. 따라서 RAYCloud 앱 창이 없어도(단독 채팅에서도) 로컬 서버만 떠 있으면 제어된다.
+        //   ★Alpha K 직결 방식★ — 부모(Alpha K 앱)가 아니라 '내 로컬 서버(내 개인룸의 직결 서버)'에게
+        //   호스팅을 지시한다. 따라서 Alpha K 앱 창이 없어도(단독 채팅에서도) 로컬 서버만 떠 있으면 제어된다.
         window.acceptRemoteControl = async function(reqTs, btnEl){
             if(window._rc.active) return showToast("이미 원격제어가 진행 중입니다.");
             // ⏱ 10분 지난(만료) 요청은 수락 불가 — 오래된 카드로 실수 연결 방지
@@ -16188,7 +16263,7 @@
               + '<button onclick="downloadRemoteAgentInstaller()" style="background:#fff;color:#b91c1c;border:0;border-radius:8px;padding:5px 14px;font-weight:800;cursor:pointer;">도우미 설치</button> '
               + '<button onclick="stopRemoteControl(false)" style="background:transparent;color:#fff;border:1px solid #fff;border-radius:8px;padding:5px 12px;font-weight:700;cursor:pointer;">취소</button>';
         }
-        // 무설치 원격 도우미 설치기(개인화 배치) 다운로드 — 이 PC에 RAYCloud가 없어도 원격 지원 가능하게.
+        // 무설치 원격 도우미 설치기(개인화 배치) 다운로드 — 이 PC에 Alpha K가 없어도 원격 지원 가능하게.
         window.downloadRemoteAgentInstaller = async function(){
             try{
                 const tk = window.EARTH_TOKEN || localStorage.getItem('earth_token') || '';
@@ -16196,7 +16271,7 @@
                 const j = await r.json();
                 if(!j || !j.ok){ return showToast((j&&j.error) || '설치 파일 생성 실패'); }
                 const blob = new Blob([j.bat], { type:'application/octet-stream' });
-                const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = j.filename || 'RAY원격도우미_설치.bat';
+                const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = j.filename || '원격도우미_설치.bat';
                 document.body.appendChild(a); a.click();
                 setTimeout(function(){ try{ a.remove(); URL.revokeObjectURL(a.href); }catch(_){} }, 1500);
                 showToast('설치 파일을 받았습니다. 그 PC에서 실행하면 원격 도우미가 자동 설치·연결됩니다.');
@@ -16206,7 +16281,7 @@
         window._rcOfferSetupOnce = function(isSignup){
             try{
                 if(localStorage.getItem('rc_setup_offered') === '1') return;
-                // 이미 RAY 앱(또는 RAYCloud 임베드)에서 실행 중이면 제어까지 자동 준비됨 → 안내만
+                // 이미 Alpha K 앱(또는 임베드)에서 실행 중이면 제어까지 자동 준비됨 → 안내만
                 if(window.rayApp || (window.parent && window.parent !== window)){
                     localStorage.setItem('rc_setup_offered','1');
                     showToast('원격 지원 준비 완료 — 화상통화·화면공유·원격제어를 쓸 수 있어요. 🖥');
@@ -16542,7 +16617,7 @@
         function _rcUpdateHostBanner(txt){ const t=document.getElementById('rc-host-banner-txt'); if(t) t.textContent = txt; }
         function _rcHideHostBanner(){ const b=document.getElementById('rc-host-banner'); if(b) b.remove(); }
 
-        // ── 제어측 뷰어(이프레임 내부에서 직접 렌더/입력 캡처 — 부모 RAYCloud가 없어도 동작) ──
+        // ── 제어측 뷰어(이프레임 내부에서 직접 렌더/입력 캡처 — 부모 Alpha K가 없어도 동작) ──
         window._rcOpenViewer = function(peer){
             let ov = document.getElementById('rc-view-overlay');
             if(!ov){ ov = document.createElement('div'); ov.id='rc-view-overlay'; document.body.appendChild(ov); }
@@ -17064,7 +17139,7 @@
             return null;
         }
 
-        // 부모(RAYCloud)에서 오는 메시지: 프레임 릴레이(B) / 입력 릴레이(A) / 종료
+        // 부모(Alpha K)에서 오는 메시지: 프레임 릴레이(B) / 입력 릴레이(A) / 종료
         window.addEventListener('message', function(ev){
             const d = ev.data; if(!d || !d.type) return;
             const r = window._rc || {};
@@ -19942,7 +20017,7 @@ pdfjsScript,
         window.closeUniversalModal = closeUniversalModal;
 
         // 자체완결 HTML 생성 (대표파일 뷰어 + PDF 텍스트 답변 + 구매자 첨부 + 대화방 다이렉트 링크)
-        // 🚀 ============ [v7] UNIFIED RAYCLOUD-STYLE BUNDLE BUILDER ============
+        // 🚀 ============ [v7] UNIFIED BUNDLE BUILDER ============
         // 업로드하신 Alpha K 뷰어 포맷을 따라 이미지/영상/PDF/HTML/3D(OBJ,STL,PLY)/DICOM 모두 인라인 미리보기
         // 미리보기 불가 파일(워드/엑셀 등)은 다운로드 버튼만 표시
         // 주문서 모드: 구매자 정보(이름·연락처·주소) + 메모 + PDF 답변 + 첨부 파일 + 영수증
@@ -21377,7 +21452,8 @@ pdfjsScript,
             { k:['출금','정산','인출','정산지급','자동지급','계좌지급'], a:'🏦 정산 지급: 판매 대금은 구매확정 후 정산예정일(구매확정+3영업일 또는 배송완료+5영업일 중 빠른 날)이 되면 수수료(2.7%)를 제외한 금액이 가입 시 등록한 은행 계좌로 자동 입금됩니다. 별도 출금 신청이 필요 없어요. 지급 내역은 지갑의 거래/정산 내역에서 확인할 수 있습니다.' },
             { k:['카드등록','카드 등록','결제카드','카드 추가','카드없음','카드 안내','결제수단 등록'], a:'💳 카드 등록: 로그인하면 결제 카드 등록 안내가 떠요. [카드 등록하기]를 누르고 카드사 인증 창에서 카드 정보를 입력하면 끝! 등록만 하는 것이라 지금 청구되지 않아요. 나중에 하셔도 되고, 언제든 "내 지갑 ▸ + 카드 등록"에서 등록할 수 있습니다. 카드 정보는 서버에 저장되지 않고 카드사(PG)에서 안전하게 관리됩니다.' },
             { k:['공지','광고','배너','상단배너','공지사항','알림배너','마퀴','롤링','공지등록','광고등록'], a:'📢 [관리자] 공지·광고 배너: 화면 상단 중앙의 배너는 모든 사용자에게 보이는 공지/광고 영역이에요. 좌측 메뉴 "설정 ▸ 공지·광고"(관리자에게만 보임)에서 내용과 배경색·글자색을 바꿀 수 있고, 저장하면 즉시 모두에게 반영됩니다. 글씨가 길면 좌우로 자동 스크롤(마퀴)되어 읽기 편하게 표시되고, 마우스를 올리면 잠시 멈춰요. "배너 끄기(기본)"를 누르면 기본 안내 문구로 되돌아갑니다.' },
-            { k:['세그먼트','segment','ct segment','stl 만들','stl 변환','치아 분리','신경관','ct 분할','3d 모델 만들'], a:'🧠 CT Segment: CT 파일카드의 [Segment] 버튼을 누르면 치아·턱뼈·하치조신경관·근관·상악동·기도를 각각 STL 모델로 나눠 줍니다. Alpha K PC 앱에서만 되고, 영상은 외부로 보내지 않고 이 PC에서 처리해요. PC 성능에 따라 몇 분 걸리며 카드에 진행률이 표시되고 ✕로 취소할 수 있어요. 한 번에 CT 한 건씩 진행됩니다.\n\n완료되면 카드 썸네일이 STL 모델 장면으로 바뀌고, 더블클릭해 3D Viewer로 열면 CT와 STL이 같은 좌표로 겹쳐 보입니다. 구조별 표시는 치식 차트와 모델 목록에서 켜고 끌 수 있어요(턱뼈는 처음에 꺼져 있습니다). STL 파일은 카드 메뉴(⋯) ▸ "STL 결과 폴더 열기"에서 볼 수 있어요. 결과는 진단 보조용이니 원본 CT와 함께 확인해 주세요.' },
+            { k:['3d 도구','프리셋','볼륨 색','감마','면적','부피','단면 3d','hu','표면 거리','정합','맞추기','교합 접촉','치아 이동','구조만 보기','얼굴 정면','뷰어 도구','뼈'], a:'🧊 3D Viewer 도구: 왼쪽 위 [보기·측정·모델·기록] 버튼에 마우스를 올리면(휴대폰은 누르면) 도구 상자가 펼쳐져요.\n\n• 보기: 확대, 화면 배치, 단면 3장(3D에 단면 표시), 구조만 보기(보이는 구조의 CT만 남기기), 얼굴 정면\n• 측정: 길이, 표면 거리(모델 표면을 따라 잰 거리), HU 측정, 면적·부피, 교합 접촉(위아래 치아가 가까운 곳을 색으로 표시)\n• 모델: Segment, 정합, 치아 이동, 임플란트\n• 기록: 펜, 레포트, 캡처\n\n정합은 [모델 ▸ 정합]에서 움직일 모델과 기준(다른 모델 또는 CT 표면)을 고르고 [맞추기]를 누르면 돼요. 맞추기 전후 오차를 숫자와 색으로 보여 주고, 확인한 뒤 [적용]하거나 [되돌리기]할 수 있어요.\n\n뼈·연조직·기도 같은 표시 모양은 왼쪽 아래 작은 그림을 누르면 그림 목록에서 고를 수 있어요. HU 측정은 단면에서 두 점을 찍으면 그래프가 나오고, 점을 끌어 옮기거나 CSV로 저장할 수 있습니다.' },
+            { k:['세그먼트','segment','ct segment','stl 만들','stl 변환','치아 분리','신경관','ct 분할','3d 모델 만들'], a:'🧠 CT Segment: CT 파일카드의 [Segment] 버튼을 누르면 구조 목록이 열려요. 치아·신경관·하악골·상악골·상악동·기도·근관 중 필요한 것만 골라 [실행]하거나 [전체 실행]할 수 있고, 여러 개를 누르면 차례로 처리됩니다. 실행 중이나 대기 중인 구조는 따로 취소할 수 있어요. 하악골·상악골·근관은 치아 분석이 함께 실행되니 치아를 먼저 하면 더 빨라요.\n\nAlpha K PC 앱에서만 되고, 영상은 외부로 보내지 않고 이 PC에서 처리해요. 엔진은 따로 설치할 필요 없이 처음 한 번 앱이 자동으로 내려받습니다(약 0.5GB). 메모리 여유가 적으면 먼저 알려 드리니 다른 프로그램을 닫고 실행해 주세요.\n\n3D Viewer 안에서도 왼쪽 위 [모델 ▸ Segment]로 똑같이 실행할 수 있고, 끝난 구조는 CT와 같은 좌표로 바로 겹쳐집니다. 거기서 구조별 켜기·끄기, 투명도, [보기 ▸ 구조만 보기]도 됩니다. STL 파일은 카드 메뉴(⋯) ▸ "STL 결과 폴더 열기"에서 볼 수 있어요. 결과는 진단 보조용이니 원본 CT와 함께 확인해 주세요.' },
             { k:['통합검색','검색범위','상점검색','파일검색','회원검색','검색어디'], a:'🔎 검색 안내: "상점검색" 화면의 통합검색은 상점·상품만, "파일검색" 화면의 통합검색은 내 파일(공유폴더)만 찾습니다. 사람(회원) 검색은 메신저(채팅)에서만 담당해요. 상점검색에서 검색창을 비우고 다시 검색하면 전체 상점 목록으로 초기화됩니다.' },
             { k:['세금계산서 엑셀','일괄발급','국세청','홈택스','엑셀 내려받기','세금계산서 다운로드','대량발급'], a:'🧾 [관리자] 국세청 일괄발급 엑셀: 영업관리 ▸ 세금계산서 탭 ▸ "발행 이력"에서 월/상태로 조회한 뒤, "국세청 일괄발급" 옆에 건수(1~1000)를 입력하고 [📥 엑셀 내려받기]를 누르세요. 홈택스의 전자(세금)계산서 일괄발급(100건 초과) 양식 순서로 내려받아집니다. 홈택스 ▸ 계산서·영수증·카드 ▸ 일괄/공동매입분 발급에서 [엑셀양식 내려받기]로 공식 양식을 받아 7행부터 붙여넣어 올리면 됩니다.' },
             { k:['상점','브랜드','개설','만들','상점만들'], a:'🏪 상점 만들기: "내 상점"에서 브랜드(상호·카테고리·소개)를 만드세요. 기공소(치과기공소) 카테고리는 보철 품목·수가 관리가 함께 제공됩니다.' },
@@ -21395,7 +21471,7 @@ pdfjsScript,
             { k:['거래내역','매출','정산금액','장부','영수증','정산내역'], a:'📊 매출·정산: "주문 관리" 페이지 하단에서 구매/판매/리메이크/리페어가 종류로 구분되고, 매출과 정산 금액(정산 대기중/정산완료), 수입·지출·정산 합계를 볼 수 있어요.' },
             { k:['구매목록','구매내역','내구매','산것','구매한','지출','지출내역'], a:'🛒 구매 목록: "내 페이지 > 구매 목록"에서 내가 결제한 상품을 다시 열람하고, 주문서 미리보기·판매자 채팅·구매확정·환불을 할 수 있어요. 아래에는 지출 내역(구매·환불·정기결제 등)도 표시됩니다.' },
             { k:['채팅','알림','미읽음','메세지','메시지','안읽','읽지','대화방삭제','방삭제','퇴장'], a:'💬 채팅/알림: 우하단 자홍색 채팅 버튼에 총 미읽음 개수가 표시되고, 각 대화방 목록에도 방별 미읽음 개수가 보입니다. 대화방은 좌측 ◀ 버튼으로 목록으로 돌아가고, 주문 이력이 없는 일반 대화방은 목록의 🗑 버튼으로 삭제할 수 있어요(상대에게는 퇴장 안내가 표시됩니다).' },
-            { k:['원격','원격제어','제어','화상','화상채팅','영상통화','화면공유','원격지원'], a:'🖥 화상/원격제어: 대화방 상단 📹(화상 회의)와 🖥(원격제어) 버튼을 쓸 수 있어요. 원격제어는 🖥을 눌러 요청 → 상대가 "수락하고 원격 지원 시작"을 누르는 순간 상대 화면이 큰 창으로 보이고 마우스·키보드로 바로 조작됩니다. 채팅에서 바로 되며 RAYCloud 앱 창을 따로 띄우지 않아도 돼요(제어측은 아무 준비 불필요). 종료는 상단 "원격제어 종료" 버튼. ※ 화면을 내주는(제어당하는) 쪽 PC는 RAYCloud 로컬 서버(원격 도우미)가 실행 중이어야 합니다 — 브라우저 보안상 화면 캡처·입력은 로컬 프로그램이 담당해요. 수락 후 "로컬 서버가 실행 중이어야 합니다" 안내가 뜨면 그 PC에서 RAYCloud 실행기를 한 번 켜 주세요.' },
+            { k:['원격','원격제어','제어','화상','화상채팅','영상통화','화면공유','원격지원'], a:'🖥 화상/원격제어: 대화방 상단 📹(화상 회의)와 🖥(원격제어) 버튼을 쓸 수 있어요. 원격제어는 🖥을 눌러 요청 → 상대가 "수락하고 원격 지원 시작"을 누르는 순간 상대 화면이 큰 창으로 보이고 마우스·키보드로 바로 조작됩니다. 채팅에서 바로 되며 Alpha K 앱 창을 따로 띄우지 않아도 돼요(제어측은 아무 준비 불필요). 종료는 상단 "원격제어 종료" 버튼. ※ 화면을 내주는(제어당하는) 쪽 PC는 로컬 서버(원격 도우미)가 실행 중이어야 합니다 — 브라우저 보안상 화면 캡처·입력은 로컬 프로그램이 담당해요. 수락 후 "로컬 서버가 실행 중이어야 합니다" 안내가 뜨면 그 PC에서 Alpha K 앱을 한 번 켜 주세요.' },
             { k:['세금','계산서','세금계산서','정산완료'], a:'🧾 세금계산서/정산: 관리자(Admin)가 구매확정된 거래를 월별로 정산하고 전자세금계산서를 발행합니다. 가입 시 입력한 사업자 정보가 자동으로 반영돼요.' },
             { k:['새기능','업데이트','변경','바뀐','최근','신규'], a:'🆕 최근 반영된 기능:\n• 💳 카드 결제(PG) 연동 + 🔁 정기결제·구독(카드 등록 후 자동 결제, 즉시청구·정지·해지)\n• ☁️ 공유폴더 데이터 백업 서비스(월 구독) — 공유폴더 "클라우드" 버튼으로 바로 구독·백업\n• 🏦 정산 자동 지급 — 판매 대금이 정산예정일에 등록 계좌로 자동 입금(출금 신청 불필요)\n• 주문 상태 카드 상단 고정, 상품 카드 미리보기, 대문 이미지 편집, 배송조회\n• 리메이크/리페어(기공소 전용), 주문 관리·매출/정산, 채팅 알림 강화, AI 상담원\n• 화상 회의 + 자체 원격제어(설치 불필요)\n※ 회원 간 송금·보안수표(QR) 기능은 종료되었습니다.\n바뀌는 기능도 여기서 계속 안내해 드릴게요!' },
             { k:['잠금','파일잠금','암호전송','비밀번호전송','잠금전송'], a:'🔒 잠금 전송(암호): 파일을 보낼 때 뜨는 창에서 "암호"를 지정할 수 있어요. 암호를 넣으면 받는 사람이 암호를 입력해야 열리고, 비우면 바로 전송됩니다.' },

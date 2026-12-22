@@ -93,7 +93,7 @@ let publicKey, privateKey;
 
 app.get('/', (req, res) => { res.set('Cache-Control', 'no-cache, no-store, must-revalidate'); res.set('Pragma', 'no-cache'); res.set('Expires', '0'); res.sendFile(path.join(__dirname, 'index.html')); });
 
-// ===================== #10/#11: RAYCloud 외부 공유 링크(실제·14일 만료) + 이메일 발송 =====================
+// ===================== #10/#11: Alpha K 외부 공유 링크(실제·14일 만료) + 이메일 발송 =====================
 let nodemailer = null;
 try { nodemailer = require('nodemailer'); } catch (e) { console.warn("⚠️ nodemailer 미설치 — 이메일 발송 기능을 쓰려면 'npm install nodemailer' 하세요."); }
 // 📄 PDF 생성(KICC 가맹점 심사표) — 옵셔널. 없으면 PDF/자동메일 비활성 + 설치 안내. ('npm install pdfkit')
@@ -795,7 +795,7 @@ app.post('/api/rc/installer', (req, res) => {
         'chcp 65001 >nul',
         'set "DIR=%LOCALAPPDATA%\\RAYRemoteAgent"',
         'if not exist "%DIR%" mkdir "%DIR%"',
-        'echo RAY 원격 도우미를 내려받는 중...',
+        'echo 원격 도우미를 내려받는 중...',
         'powershell -NoProfile -Command "try{ Invoke-WebRequest -Uri \'' + base + '/download/RAY_RemoteAgent.exe\' -OutFile \'%DIR%\\RAY_RemoteAgent.exe\' -UseBasicParsing }catch{ $c=0; try{ $c=[int]$_.Exception.Response.StatusCode.value__ }catch{}; if($c -eq 404){ exit 2 } else { exit 1 } }"',
         'if errorlevel 2 ( echo [안내] 서버에 원격 도우미가 아직 배포되지 않았습니다. 관리자에게 도우미 배포(원격도우미_빌드배포.bat)를 요청하세요. & pause & exit /b 2 )',
         'if errorlevel 1 ( echo [실패] 다운로드 오류. 인터넷/방화벽 확인 후 다시 실행하세요. & pause & exit /b 1 )',
@@ -807,7 +807,7 @@ app.post('/api/rc/installer', (req, res) => {
         'echo [완료] 이제 채팅에서 원격 지원을 수락하면 이 PC를 제어할 수 있습니다.',
         'timeout /t 4 >nul'
     ];
-    res.json({ ok: true, filename: 'RAY원격도우미_설치.bat', bat: L.join('\r\n') });
+    res.json({ ok: true, filename: '원격도우미_설치.bat', bat: L.join('\r\n') });
 });
 
 // 링크 생성: 토큰 발급 + payload 저장 + 14일 만료. 실제 접속 가능한 URL 반환
@@ -836,10 +836,10 @@ app.get('/share/:token', (req, res) => {
         const itemsHtml = (Array.isArray(p.items) ? p.items : [])
             .map(it => `<li>${_escapeHtml(it.name)} <span style="color:#9ca3af">(${_escapeHtml(it.modality||'')})</span></li>`).join('') || '<li style="color:#9ca3af">목록 없음</li>';
         res.send(`<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>RAYCloud 공유</title></head>
+<title>Alpha K 공유</title></head>
 <body style="font-family:system-ui,'Pretendard',sans-serif;background:#f3f4f6;margin:0;padding:24px;">
   <div style="max-width:520px;margin:0 auto;background:#fff;border:1px solid #e5e7eb;border-radius:14px;padding:24px;">
-    <div style="font-size:18px;font-weight:800;color:#1f2937;margin-bottom:6px;">${_escapeHtml(p.title || 'RAYCloud 공유 데이터')}</div>
+    <div style="font-size:18px;font-weight:800;color:#1f2937;margin-bottom:6px;">${_escapeHtml(p.title || 'Alpha K 공유 데이터')}</div>
     <div style="font-size:13px;color:#6b7280;margin-bottom:16px;">보낸 사람: ${_escapeHtml(p.by || '-')}${p.patient ? ' · 환자: ' + _escapeHtml(p.patient) : ''}</div>
     <div style="font-size:13px;color:#374151;font-weight:700;margin-bottom:6px;">공유 항목</div>
     <ul style="font-size:13px;color:#374151;line-height:1.7;margin:0 0 16px 18px;padding:0;">${itemsHtml}</ul>
@@ -866,10 +866,10 @@ app.post('/api/share/email', async (req, res) => {
         await transporter.sendMail({
             from: senderEmail,
             to,
-            subject: '[RAYCloud] 공유 링크가 도착했습니다',
-            text: `RAYCloud에서 데이터를 공유했습니다.\n\n아래 링크로 확인하세요 (유효기간 14일):\n${link}\n`,
+            subject: '[Alpha K] 공유 링크가 도착했습니다',
+            text: `Alpha K에서 데이터를 공유했습니다.\n\n아래 링크로 확인하세요 (유효기간 14일):\n${link}\n`,
             html: `<div style="font-family:system-ui,sans-serif;font-size:14px;color:#374151;line-height:1.6">
-                <p>RAYCloud에서 데이터를 공유했습니다.</p>
+                <p>Alpha K에서 데이터를 공유했습니다.</p>
                 <p>아래 링크로 확인하세요. <b>유효기간 14일</b></p>
                 <p><a href="${_escapeHtml(link)}" style="color:#2563eb">${_escapeHtml(link)}</a></p></div>`
         });
@@ -924,7 +924,7 @@ function initTables() {
         db.run(`CREATE TABLE IF NOT EXISTS product_orders (id INTEGER PRIMARY KEY AUTOINCREMENT, productId TEXT, buyer TEXT, seller TEXT, txId INTEGER, bundle_html TEXT, memo TEXT, form_data TEXT, pdf_filled_data TEXT, buyer_info TEXT, status TEXT DEFAULT 'approved', amount INTEGER DEFAULT 0, created_at TEXT)`);
         db.run(`CREATE TABLE IF NOT EXISTS cloud_storage (name TEXT PRIMARY KEY, purchasedBytes INTEGER DEFAULT 0, usedBytes INTEGER DEFAULT 0)`);
 
-        // #10: RAYCloud 외부 공유 링크 (실제 토큰, 14일 만료)
+        // #10: Alpha K 외부 공유 링크 (실제 토큰, 14일 만료)
         db.run(`CREATE TABLE IF NOT EXISTS share_links (token TEXT PRIMARY KEY, payload TEXT, createdAt INTEGER, expiresAt INTEGER)`);
         // 🔒 통합 뷰어 DRM — 복호 키를 서버 보관, 로그인+바인딩+만료 통과 시에만 전달
         db.run(`CREATE TABLE IF NOT EXISTS viewer_files (fileId TEXT PRIMARY KEY, k TEXT, expiry INTEGER DEFAULT 0, creator TEXT, title TEXT, boundUser TEXT, firstOpenedAt INTEGER, createdAt INTEGER)`);
@@ -3567,7 +3567,7 @@ app.post('/api/cloud/purchase', (req, res) => {
                 });
             }
             db.run(`INSERT INTO cloud_storage (name, purchasedBytes, usedBytes) VALUES (?, ?, 0) ON CONFLICT(name) DO UPDATE SET purchasedBytes = purchasedBytes + ?`, [name, addBytes, addBytes]);
-            db.run(`INSERT INTO transfers (sender, receiver, amount, date, rawDate) VALUES (?, ?, ?, ?, ?)`, [name, 'RAYCloud 스토리지 충전', price, date, rawDate]);
+            db.run(`INSERT INTO transfers (sender, receiver, amount, date, rawDate) VALUES (?, ?, ?, ?, ?)`, [name, 'Alpha K 스토리지 충전', price, date, rawDate]);
             db.run('COMMIT', () => {
                 db.get(`SELECT balance FROM users WHERE name = ?`, [name], (e3, u2) => {
                     db.get(`SELECT purchasedBytes FROM cloud_storage WHERE name = ?`, [name], (e2, row) => {
@@ -3713,7 +3713,7 @@ app.post('/api/mirror/subscribe', (req, res) => {
                 if (!CLOUD_CAP_OPTIONS.includes(gb)) gb = CLOUD_CAP_OPTIONS[0];
                 const amount = Math.round(gb * CLOUD_GB_PRICE);
                 const capLabel = gb >= 1024 ? ((gb / 1024) + 'TB') : (gb + 'GB');
-                const goods = 'RAYCloud 클라우드저장소 (' + capLabel + ')';
+                const goods = 'Alpha K 클라우드저장소 (' + capLabel + ')';
                 const now = new Date(); const next = _addIntervalISO(now.toISOString(), 'monthly', 1);
                 db.run(`INSERT INTO subscriptions (owner, billingId, seller, amount, goodsName, intervalType, intervalCount, nextChargeAt, status, kind, label, capacity_gb, consent_at, created_at, updated_at) VALUES (?,?,?,?,?, 'monthly', 1, ?, 'active', 'backup', ?, ?, ?, ?, ?)`,
                     [me, card.id, _adminAccount(), amount, goods, next, ('클라우드저장소 ' + capLabel), gb, now.toISOString(), now.toISOString(), now.toISOString()], function (ie) {
@@ -3756,7 +3756,7 @@ app.post('/api/mirror/change-capacity', (req, res) => {
         if (!sub) return res.status(409).json({ error: '활성 구독이 없습니다. 먼저 구독하세요.', needSubscribe: true });
         const amount = Math.round(gb * CLOUD_GB_PRICE);
         const capLabel = gb >= 1024 ? ((gb / 1024) + 'TB') : (gb + 'GB');
-        const goods = 'RAYCloud 클라우드저장소 (' + capLabel + ')';
+        const goods = 'Alpha K 클라우드저장소 (' + capLabel + ')';
         db.run(`UPDATE subscriptions SET capacity_gb=?, amount=?, goodsName=?, label=?, updated_at=? WHERE id=?`,
             [gb, amount, goods, ('클라우드저장소 ' + capLabel), new Date().toISOString(), sub.id], (ue) => {
                 if (ue) return res.status(500).json({ error: ue.message });
