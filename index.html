@@ -20219,7 +20219,14 @@ pdfjsScript,
                     bd.style.cssText = 'display:none;position:fixed;inset:0;z-index:4000;background:transparent;pointer-events:none;';
                     document.body.appendChild(bd);
                 }
-                const sync = function(){ const op = drawer.classList.contains('open'); bd.style.display = op ? 'block' : 'none'; if(op){ try{ setTimeout(window._msgrEnsureOnScreen, 380); setTimeout(window._msgrEnsureOnScreen, 820); }catch(_){} } };
+                const sync = function(){ const op = drawer.classList.contains('open'); bd.style.display = op ? 'block' : 'none'; if(op){ try{
+                    // 📐 사용자가 직접 끌지 않은(data-moved 없는) 상태로 열리면, 더블클릭 리셋과 '동일하게' 인라인 좌표를 비워 깨끗한 기본 도킹(화면 안)으로.
+                    //    (원격뷰어 오버레이 중에는 전용 레이아웃이 width/right를 쓰므로 건드리지 않음)
+                    if(!drawer.getAttribute('data-moved') && !document.getElementById('rc-view-overlay')){
+                        drawer.style.left=''; drawer.style.top=''; drawer.style.right=''; drawer.style.transition=''; drawer.style.display=''; drawer.style.transform='';
+                    }
+                    setTimeout(window._msgrEnsureOnScreen, 380); setTimeout(window._msgrEnsureOnScreen, 820);
+                }catch(_){} } };
                 new MutationObserver(sync).observe(drawer, { attributes:true, attributeFilter:['class'] });
                 sync();
             } catch(_){}
