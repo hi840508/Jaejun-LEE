@@ -4955,7 +4955,10 @@
             async function _tGet(k){ try{ const db=await _idb(); return await new Promise((res)=>{ const q=db.transaction(TSTORE,'readonly').objectStore(TSTORE).get(k); q.onsuccess=()=>res(q.result||''); q.onerror=()=>res(''); }); }catch(_){ return ''; } }
             async function _tPut(k,v){ try{ const db=await _idb(); await new Promise((res)=>{ const q=db.transaction(TSTORE,'readwrite').objectStore(TSTORE).put(v,k); q.onsuccess=()=>res(); q.onerror=()=>res(); }); }catch(_){} }
             // 영구 썸네일: 파일명|크기|수정시각 키로 IndexedDB 캐시(재방문/재인덱싱 시 재디코딩·깜빡임 방지)
-            async function getThumb(file, mime, fname){ try{ const key='v5|'+(fname||file.name)+'|'+file.size+'|'+(file.lastModified||0); let t=await _tGet(key); if(t) return t; t=await makeThumbForFile(file, mime, fname); if(t) _tPut(key,t); return t; }catch(_){ return ''; } }
+            // 뷰어 저장 파일(.html)·모델 묶음(.zip)의 카드 그림. 파일 전체를 읽지 않도록 이름으로 먼저 찾는다
+            async function putSavedThumb(name, t){ await _tPut('sv|'+name, t); }
+            async function savedThumb(name){ return /\.(html?|zip|stl|csv)$/i.test(name||'')?await _tGet('sv|'+name):''; }
+            async function getThumb(file, mime, fname){ try{ const sv=await savedThumb(fname||file.name); if(sv) return sv; }catch(_){} try{ const key='v5|'+(fname||file.name)+'|'+file.size+'|'+(file.lastModified||0); let t=await _tGet(key); if(t) return t; t=await makeThumbForFile(file, mime, fname); if(t) _tPut(key,t); return t; }catch(_){ return ''; } }
             async function _get(k){ const db=await _idb(); return await new Promise((res,rej)=>{ const q=db.transaction(STORE,'readonly').objectStore(STORE).get(k); q.onsuccess=()=>res(q.result); q.onerror=()=>rej(q.error); }); }
             async function _put(k,v){ const db=await _idb(); return await new Promise((res,rej)=>{ const q=db.transaction(STORE,'readwrite').objectStore(STORE).put(v,k); q.onsuccess=()=>res(); q.onerror=()=>rej(q.error); }); }
             async function _rm(k){ const db=await _idb(); return await new Promise((res)=>{ const q=db.transaction(STORE,'readwrite').objectStore(STORE).delete(k); q.onsuccess=()=>res(); q.onerror=()=>res(); }); }
@@ -5151,6 +5154,7 @@
                 mime = mime || (file && file.type) || _mimeByExt(fname||(file&&file.name)||'');
                 const nm = fname||(file&&file.name)||'';
                 try{
+                    if(/\.html?$/i.test(nm)){ const m=/<!--AK_THUMB:(data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+\/=]{100,400000})-->/.exec(await file.slice(0,420000).text()); return m?m[1]:''; }
                     if(mime.indexOf('image/')===0) return await _mkThumb(file);
                     if(mime.indexOf('video/')===0) return await _mkVideoThumb(file);
                     if(/\.(ply|stl|obj)$/i.test(nm)) return await _mkModelThumb(file, nm);
@@ -5506,7 +5510,7 @@
                 setTimeout(()=>{ try{ b.remove(); }catch(_){} }, 15000);
             }
 
-            const _RF = { supported, deviceId, deviceName, setDeviceName, folderName, isConnected, chosen, ensureAccess, pick, disconnect, writeFile, fileExists, getFileByName, createWriter, makeThumbForFile, getThumb, dicomImage, csReady:_ensureCornerstone, deleteFile, listAt, getFileAt, writeFileAt, writeFileInRoom, mkdirAt, removeAt, removeAtRoot, renameAt, renameAtRoot, moveInto, moveUp, listFiles, register, list, requireFolder, onLogin, buildIndex, syncIndex, allFiles, listRoots, setActiveRoot, removeRoot, addFolder:pick, searchAll, searchInPath, scanPatients, getFileAtRoot, listFilesAtRoot, rootsStatus, walkRoot, listAtRoot };
+            const _RF = { putSavedThumb, savedThumb, supported, deviceId, deviceName, setDeviceName, folderName, isConnected, chosen, ensureAccess, pick, disconnect, writeFile, fileExists, getFileByName, createWriter, makeThumbForFile, getThumb, dicomImage, csReady:_ensureCornerstone, deleteFile, listAt, getFileAt, writeFileAt, writeFileInRoom, mkdirAt, removeAt, removeAtRoot, renameAt, renameAtRoot, moveInto, moveUp, listFiles, register, list, requireFolder, onLogin, buildIndex, syncIndex, allFiles, listRoots, setActiveRoot, removeRoot, addFolder:pick, searchAll, searchInPath, scanPatients, getFileAtRoot, listFilesAtRoot, rootsStatus, walkRoot, listAtRoot };
             // 📁 [Phase 2a] 앱이면 핵심 파일 접근을 '네이티브(Node fs)'로 교체 — 권한 프롬프트 없음·빠름·영구. (scanPatients/검색은 2b)
             try{ if(window.rayApp && window.rayApp.fs && window.rayApp.fs.available){ const RF=window.rayApp.fs;
                 let _nc=null; const _aid=()=>{ try{ return localStorage.getItem('rc_active_root')||''; }catch(_){ return ''; } };
@@ -5514,14 +5518,17 @@
                 const _toFile=(r)=>{ if(!r||!r.ok||!r.bytes) return null; try{ return new File([r.bytes], r.name||'file', {type:r.mime||''}); }catch(_){ try{ return new Blob([r.bytes],{type:r.mime||''}); }catch(__){ return null; } } };
                 const _roots=async()=>{ try{ _nc=await RF.listRoots()||[]; if(_nc.length){ try{ localStorage.setItem('rc_folder_chosen','1'); const a=_aid(); if(!a || !_nc.some(r=>String(r.id)===String(a))) localStorage.setItem('rc_active_root', _nc[0].id); }catch(_){} } }catch(_){ _nc=_nc||[]; } return _nc; };
                 _roots();
+                const _wrote=(r,nm)=>{ if(r&&r.ok===false){ window.__rcLastErr=r.error||'쓰기 실패'; return null; } return nm; };   // 앱이 실패를 알려주면 성공으로 치지 않는다
                 const _mapFiles=(r)=>({ folders:(r&&r.folders)||[], files:((r&&r.files)||[]).map(f=>({fname:f.name,size:f.size,mtime:f.mtime,mime:f.mime})) });
                 Object.assign(_RF, {
                     supported:true,
                     chosen: ()=>!!((_nc&&_nc.length) || (function(){ try{ return localStorage.getItem('rc_folder_chosen')==='1'; }catch(_){ return false; } })()),
                     isConnected: async()=>{ const rs=await _roots(); return rs.length>0; },
                     ensureAccess: async()=>{ const rs=await _roots(); return rs.length>0; },
+                    // 앱은 권한을 다시 물을 필요가 없다. 이 줄이 없으면 브라우저 방식으로 확인하다 항상 실패해, 뷰어 저장이 '폴더 없음'으로 끝난다
+                    requireFolder: async()=>{ const rs=await _roots(); return rs.length>0 || !!(await _RF.pick()); },
                     setActiveRoot: async(id)=>{ try{ localStorage.setItem('rc_active_root', id||''); }catch(_){} return true; },
-                    listRoots: async()=>{ const rs=await _roots(); const a=_aid(); return rs.map(r=>({id:r.id,name:r.name,handle:null,active:String(r.id)===a})); },
+                    listRoots: async()=>{ const rs=await _roots(); const a=_aid(); return rs.map(r=>({id:r.id,name:r.name,path:r.path||'',handle:null,active:String(r.id)===a})); },
                     rootsStatus: async()=>{ const rs=await _roots(); return rs.map(r=>({id:r.id,name:r.name,connected:true})); },
                     pick: async()=>{ try{ const r=await RF.addFolder(); if(r&&r.ok&&r.root){ try{ localStorage.setItem('rc_active_root', r.root.id); localStorage.setItem('rc_folder_chosen','1'); }catch(_){} _nc=null; await _roots(); try{ showToast('🧑‍⚕️ DICOM 환자 스캔 중…'); await _RF.scanPatients(); window.__pmsScanOnce=true; if(window._sbLoadPatients){ window.__sbLoaded=true; window._sbLoadPatients(); } if(window.__sfRender) window.__sfRender(); }catch(_){} return true; } }catch(_){} return false; },
                     addFolder: async()=>_RF.pick(),
@@ -5544,8 +5551,8 @@
                     getFileByName: async(nm)=>{ try{ return _toFile(await RF.read(_aid(), nm)); }catch(_){ return null; } },
                     fileExists: async(nm)=>{ try{ const r=await RF.read(_aid(), nm); return !!(r&&r.ok); }catch(_){ return false; } },
                     walkRoot: async(rid,opts)=>{ try{ const r=await RF.walk(rid, (opts&&opts.max)||5000); return (r&&r.ok)?(r.files||[]):[]; }catch(_){ return []; } },
-                    writeFile: async(nm,blob)=>{ try{ await RF.write(_aid(), nm, new Uint8Array(await blob.arrayBuffer())); return nm; }catch(_){ return null; } },
-                    writeFileAt: async(pa,nm,blob)=>{ try{ await RF.write(_aid(), _rel(pa,nm), new Uint8Array(await blob.arrayBuffer())); return nm; }catch(_){ return null; } },
+                    writeFile: async(nm,blob)=>{ try{ return _wrote(await RF.write(_aid(), nm, new Uint8Array(await blob.arrayBuffer())), nm); }catch(_){ return null; } },
+                    writeFileAt: async(pa,nm,blob)=>{ try{ return _wrote(await RF.write(_aid(), _rel(pa,nm), new Uint8Array(await blob.arrayBuffer())), nm); }catch(_){ return null; } },
                     writeFileInRoom: async(folder,nm,blob)=>{ try{ await RF.write(_aid(), (folder?folder+'/':'')+nm, new Uint8Array(await blob.arrayBuffer())); return nm; }catch(_){ return null; } },
                     // 📁 [Phase 2b] 네이티브 DICOM 환자 자동색인 — 등록폴더 전체 walk → 시리즈(폴더)당 대표 1건 헤더 파싱 → /api/pms/sync (FSA scanPatients와 동일 산출물)
                     scanPatients: async(onProg)=>{ try{
@@ -6708,7 +6715,7 @@
             const esc = s => String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
             const refOf = el => { const p=String(el.getAttribute('data-rpath')||'').split('/'); p.pop(); return { rootId:el.getAttribute('data-rootid')||'', relDir:p.join('/') }; };
             const refOfDesc = d => { const p=String((d&&d.rpath)||'').split('/'); p.pop(); return { rootId:String((d&&d.rootId)||''), relDir:p.join('/') }; };
-            const isCtCard = el => el.getAttribute('data-mchip')==='CT' && /\.dcm$/i.test(el.getAttribute('data-fname')||'') && !(el.classList.contains('_sr-file') && el.getAttribute('data-cloud')==='1');
+            const isCtCard = el => el.getAttribute('data-mchip')==='CT' && /\.dcm$/i.test(el.getAttribute('data-rpath')||'') && !(el.classList.contains('_sr-file') && el.getAttribute('data-cloud')==='1');
 
             // 구조 목록(실행 순서) — need: 치아 결과가 필요한 구조(없으면 엔진이 치아를 먼저 계산하고, 다음부터 재사용)
             const KINDS=[['individual_teeth','치아','치아를 하나씩 분리'],['nerve','신경관','하치조신경관 좌·우'],['mandible','하악골','아래턱뼈',1],['maxilla','상악골','위턱뼈',1],['sinus','상악동','좌·우 상악동'],['airway','기도','인두 기도'],['root_canal','근관','치아 속 근관',1]];
@@ -7908,21 +7915,12 @@
                 if(!ev.data) return;
                 // 💾 뷰어 저장하기/화면 캡처 → 메인 공유폴더에 저장
                 if(ev.data.type==='RAYCLOUD_SAVE_TO_FOLDER'){
-                    const nm = ev.data.name || ('AlphaK_Viewer_'+Date.now()+'.html');
-                    const blob = ev.data.blob;
-                    try{
-                        if(R.requireFolder){ const ok=await R.requireFolder(); if(!ok){ showToast('공유폴더를 먼저 지정하세요.'); try{ _lvTarget().postMessage({type:'RAYCLOUD_SAVED', error:'no-folder'}, '*'); }catch(_){} return; } }
-                        const saved = await R.writeFile(nm, blob);   // 메인 공유폴더 루트에 저장
-                        showToast('✅ 공유폴더에 저장됨: '+saved);
-                        try{ _lvTarget().postMessage({type:'RAYCLOUD_SAVED', name:saved}, '*'); }catch(_){}
-                        // 📌 Save 포인트 기록 — 저장/캡처 시 날짜·썸네일·소스·시점 저장(환자뷰 우측 목록)
-                        try{ if(ev.data.savepoint){ let _mrid=''; try{ const _rs=await window.RCFolder.listRoots(); const _ar=(_rs||[]).find(r=>r.active); _mrid=_ar?_ar.id:((_rs&&_rs[0])?_rs[0].id:''); }catch(_){} if(!_mrid){ try{ _mrid=await window._sfMainRootId(); }catch(_){} }   /* 🔧 writeFile은 '활성 루트'에 저장하므로 Save포인트 rootId도 활성 루트로 기록(주 루트≠활성 루트일 때 파일존재 확인 실패→목록 drop 방지) */ const _pk=window.__sfPatientFilter||window.__rcViewerPatientKey||window.__selectedPatientKey||''; const _srcs=(window.__rcLV&&window.__rcLV.__srcRefs)?window.__rcLV.__srcRefs:[]; _spAdd(_pk, { name:saved, rootId:_mrid, kind:(ev.data.savepoint.kind||'viewer'), thumb:(ev.data.savepoint.thumb||''), view:(ev.data.savepoint.view||{}), sources:_srcs }); try{ if(_pk) _spRenderRail(window.__sfOv||document, _pk); }catch(_){} showToast('📌 Save 포인트 추가됨'); } }catch(_){}
-                        // 🔄 저장 즉시 반영: 뷰어 DATA 서랍(루트=저장 위치 목록 재전송+열기) + 부모 공유폴더 갤러리 재렌더(나가기 후 바로 보이게)
-                        try{ await _rcSendManifest(R, [], post); post({ type:'RAYCLOUD_OPEN_DRAWER' }); }catch(_){}
-                        try{ if(window._sfGotoPath) window._sfGotoPath(window.__sfPath||[]); }catch(_){}
-                    }catch(e){ showToast('저장 실패: '+(e.message||e)); try{ _lvTarget().postMessage({type:'RAYCLOUD_SAVED', error:String(e.message||e)}, '*'); }catch(_){} }
+                    const _to=ev.source||_lvTarget();
+                    await window._rcSaveFromViewer(ev.data, (m)=>{ try{ _to.postMessage(m,'*'); }catch(_){} });
+                    try{ await _rcSendManifest(R, [], post); }catch(_){}   // 뷰어 DATA 서랍 목록도 갱신
                     return;
                 }
+                if(ev.data.type==='RAYCLOUD_REVEAL'){ try{ const ps=String(ev.data.name||'').split('/'); const nm=ps.pop(); if(!(R.revealAtRoot && await R.revealAtRoot(ev.data.rootId, ps, nm))) showToast('탐색기를 열지 못했습니다.'); }catch(_){ showToast('탐색기를 열지 못했습니다.'); } return; }
                 // 🗂 뷰어 DATA탭에서 미리보기 미지원 파일 클릭 → 공유폴더와 동일하게 OS 기본 프로그램으로 열기(없으면 연결 프로그램/다운로드)
                 if(ev.data.type==='RAYCLOUD_OPEN_EXTERNAL'){
                     const url=ev.data.url, name=ev.data.name||'file';
@@ -8869,7 +8867,7 @@
                 // 🖼 썸네일 지연 로드
                 (async()=>{ const R2=window.RCFolder; if(!R2||!R2.getFileAtRoot||!R2.getThumb) return; const cards=[].slice.call(grid.querySelectorAll('._sr-file')); let i=0; const CONC=3;
                     async function w(){ while(i<cards.length){ if(window.__sfSearchQuery!==q) return; const el=cards[i++]; const box=el.querySelector('._pt-thumb'); if(!box||box.querySelector('img')) continue; const rootId=el.getAttribute('data-rootid'); const parts=String(el.getAttribute('data-rpath')||'').split('/'); const fn=parts.pop();
-                        try{ const f=await R2.getFileAtRoot(rootId, parts, fn); if(!f) continue; const t=await R2.getThumb(f, f.type||'', fn); if(t){ const ic=box.querySelector('._pt-ic'); if(ic) ic.style.display='none'; box.insertAdjacentHTML('afterbegin','<img src="'+t+'" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000;z-index:1;">'); } }catch(_){}
+                        try{ const _t0=R2.savedThumb?await R2.savedThumb(fn):''; if(_t0){ const ic=box.querySelector('._pt-ic'); if(ic) ic.style.display='none'; box.insertAdjacentHTML('afterbegin','<img src="'+_t0+'" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000;z-index:1;">'); continue; } const f=await R2.getFileAtRoot(rootId, parts, fn); if(!f) continue; const t=await R2.getThumb(f, f.type||'', fn); if(t){ const ic=box.querySelector('._pt-ic'); if(ic) ic.style.display='none'; box.insertAdjacentHTML('afterbegin','<img src="'+t+'" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000;z-index:1;">'); } }catch(_){}
                     } }
                     const ws=[]; for(let k=0;k<CONC;k++) ws.push(w()); await Promise.all(ws);
                 })();
@@ -8896,7 +8894,7 @@
                 (async()=>{ const R2=window.RCFolder; if(!R2||!R2.getFileAtRoot||!R2.getThumb) return; try{ if(R2.csReady) await R2.csReady(); }catch(_){}
                     const cards=[].slice.call(grid.querySelectorAll('._sr-file')); let i=0; const CONC=3;
                     async function w(){ while(i<cards.length){ if(window.__sfDeepQuery!==q) return; const el=cards[i++]; const box=el.querySelector('._pt-thumb'); if(!box||box.querySelector('img')) continue; const rootId=el.getAttribute('data-rootid'); const parts=String(el.getAttribute('data-rpath')||'').split('/'); const fn=parts.pop();
-                        try{ let f=await R2.getFileAtRoot(rootId, parts, fn); if(!f){ try{ f=await R2.getFileAt(parts, fn); }catch(_){} } if(!f) continue; let t=await R2.getThumb(f, f.type||'', fn); if(!t && /\.dcm$/i.test(fn) && R2.dicomImage){ try{ t=await R2.dicomImage(f, 300); }catch(_){} } if(t){ const ic=box.querySelector('._pt-ic'); if(ic) ic.style.display='none'; box.insertAdjacentHTML('afterbegin','<img src="'+t+'" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000;z-index:1;">'); } }catch(_){}
+                        try{ const _t0=R2.savedThumb?await R2.savedThumb(fn):''; if(_t0){ const ic=box.querySelector('._pt-ic'); if(ic) ic.style.display='none'; box.insertAdjacentHTML('afterbegin','<img src="'+_t0+'" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000;z-index:1;">'); continue; } let f=await R2.getFileAtRoot(rootId, parts, fn); if(!f){ try{ f=await R2.getFileAt(parts, fn); }catch(_){} } if(!f) continue; let t=await R2.getThumb(f, f.type||'', fn); if(!t && /\.dcm$/i.test(fn) && R2.dicomImage){ try{ t=await R2.dicomImage(f, 300); }catch(_){} } if(t){ const ic=box.querySelector('._pt-ic'); if(ic) ic.style.display='none'; box.insertAdjacentHTML('afterbegin','<img src="'+t+'" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000;z-index:1;">'); } }catch(_){}
                     } }
                     const ws=[]; for(let k=0;k<CONC;k++) ws.push(w()); await Promise.all(ws);
                 })();
@@ -8953,6 +8951,37 @@
                 }catch(_){}
             }
             try{ window._spRenderRail=_spRenderRail; window._spAdd=_spAdd; }catch(_){}
+            // 💾 3D 뷰어에서 만든 파일 저장: 주 폴더에 쓰고 → 실제로 있는지 확인 → 환자 연결·카드 그림·목록 갱신 → 저장된 위치를 뷰어에 돌려준다
+            window._rcSaveFromViewer = async function(d, reply){
+                const R=window.RCFolder, sp=d.savepoint||{}, blob=d.blob, nm=String(d.name||('AlphaK_Viewer_'+Date.now()+'.html')).replace(/[\\/:*?"<>|]+/g,'_');
+                const fail=(e)=>{ reply({type:'RAYCLOUD_SAVED', id:d.id, error:e}); showToast(e==='no-folder'?'저장할 폴더를 먼저 지정하세요.':('저장 실패: '+e)); return null; };
+                reply({type:'RAYCLOUD_SAVING', id:d.id});
+                try{
+                    if(!blob || !blob.size) return fail('저장할 내용이 비어 있습니다');
+                    if(!R || (R.requireFolder && !(await R.requireFolder()))) return fail('no-folder');
+                    const rid=await window._sfMainRootId(); if(!rid) return fail('no-folder');
+                    const roots=(R.listRoots?await R.listRoots():[])||[]; const root=roots.find(r=>String(r.id)===String(rid))||{}; const prev=roots.find(r=>r.active);
+                    let saved=null;
+                    try{ if(R.setActiveRoot) await R.setActiveRoot(rid); saved=await R.writeFileAt([], nm, blob); }
+                    finally{ try{ if(prev && String(prev.id)!==String(rid) && R.setActiveRoot) await R.setActiveRoot(prev.id); }catch(_){} }
+                    if(!saved) return fail('폴더에 쓰지 못했습니다. 디스크 공간과 폴더 권한을 확인해 주세요'+(window.__rcLastErr?' ('+window.__rcLastErr+')':''));
+                    try{ if(R.listFilesAtRoot){ const L=await R.listFilesAtRoot(rid, []); if(Array.isArray(L) && L.length && !L.some(x=>String((x&&x.name)||x)===saved)) return fail('저장한 파일이 폴더에서 보이지 않습니다. 폴더 연결을 확인해 주세요'); } }catch(_){}
+                    const thumb=_rcSafeThumb(sp.thumb); if(thumb && R.putSavedThumb) await R.putSavedThumb(saved, thumb);
+                    const pk=window.__sfPatientFilter||window.__rcViewerPatientKey||window.__selectedPatientKey||''; let linked=0;
+                    if(pk && window._sfAssignDraggedToPatient){ try{ linked=(await window._sfAssignDraggedToPatient(pk, [{rootId:rid, rpath:saved, fname:saved, rootName:root.name||'', mtime:Date.now()}], {silent:true}))||0; }catch(_){} }
+                    if(sp.kind==='viewer'||sp.kind==='capture'){ const src=(window.__rcLV&&window.__rcLV.__srcRefs)?window.__rcLV.__srcRefs:[]; try{ window._spAdd(pk, { name:saved, rootId:rid, kind:sp.kind, thumb:thumb, view:(sp.view||{}), sources:src }); }catch(_){} }
+                    // 목록을 새로 읽는다(예전 목록이 남아 카드가 늦게 보이던 문제)
+                    const redraw=async()=>{ try{ window.__sfWalkCache=null; window.__sfCloudListCache=null; window.__sfRenderHtmlCache=null; if(window.__sfRender) await window.__sfRender(); _rcFlashCard(saved); }catch(_){} };
+                    await redraw(); setTimeout(redraw, 700);
+                    const folder=root.path||root.name||'주 폴더';
+                    reply({type:'RAYCLOUD_SAVED', id:d.id, name:saved, where:folder, rootId:rid, card:linked?'patient':'folder', reveal:!!(window.rayApp&&window.rayApp.fs&&window.rayApp.fs.reveal)});
+                    showToast('✅ 저장됨: '+saved+' · '+folder);
+                    return saved;
+                }catch(e){ return fail((e&&e.message)||String(e)); }
+            };
+            function _rcSafeThumb(t){ t=String(t||''); return (t.length<400000 && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+\/=]+$/.test(t))?t:''; }
+            // 방금 저장한 파일카드를 보이는 곳으로 옮기고 테두리로 잠깐 알린다
+            function _rcFlashCard(fn){ const ov=window.__sfOv||document; const el=[].slice.call(ov.querySelectorAll('[data-rpath],[data-fname]')).find(x=>x.offsetParent && (x.getAttribute('data-fname')===fn || x.getAttribute('data-rpath')===fn)); if(!el) return; try{ el.scrollIntoView({block:'nearest'}); }catch(_){} const o=el.style.boxShadow; el.style.boxShadow='0 0 0 3px #c4e000'; setTimeout(()=>{ el.style.boxShadow=o; }, 3500); }
             async function _sfRenderPatientGrid(ov, key){
                 const grid=ov.querySelector('#_sf-grid'); if(!grid) return;
                 const ESC=(typeof _sfEsc==='function')?_sfEsc:(s=>String(s==null?'':s));
@@ -9123,7 +9152,7 @@
                 (async()=>{ const R2=window.RCFolder; if(!R2||!R2.getFileAtRoot||!R2.getThumb) return; try{ if(R2.csReady) await R2.csReady(); }catch(_){}   // DICOM 디코더 선로딩(첫 썸네일 레이스 방지)
                     const cards=[].slice.call(grid.querySelectorAll('._pt-file')); let i=0; const CONC=3;
                     async function w(){ while(i<cards.length){ if(window.__sfPatientFilter!==key) return; const el=cards[i++]; const box=el.querySelector('._pt-thumb'); if(!box||box.querySelector('img')) continue; const rootId=el.getAttribute('data-rootid'); const isCloud=el.getAttribute('data-cloud')==='1'; const rpathFull=String(el.getAttribute('data-rpath')||''); const parts=rpathFull.split('/'); const fn=parts.pop();
-                        try{ let f=await R2.getFileAtRoot(rootId, parts, fn); if(!f){ try{ f=await R2.getFileAt(parts, fn); }catch(_){} } if(!f && isCloud && window._sfCloudThumbFile){ try{ f=await window._sfCloudThumbFile(rootId, rpathFull, fn); }catch(_){} } if(!f) continue; let t=await R2.getThumb(f, f.type||'', fn); if(!t && /\.dcm$/i.test(fn) && R2.dicomImage){ try{ t=await R2.dicomImage(f, 300); }catch(_){} } if(t){ const ic=box.querySelector('._pt-ic'); if(ic) ic.style.display='none'; box.insertAdjacentHTML('afterbegin','<img src="'+t+'" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000;z-index:1;">'); } }catch(_){}
+                        try{ const _t0=R2.savedThumb?await R2.savedThumb(fn):''; if(_t0){ const ic=box.querySelector('._pt-ic'); if(ic) ic.style.display='none'; box.insertAdjacentHTML('afterbegin','<img src="'+_t0+'" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000;z-index:1;">'); continue; } let f=await R2.getFileAtRoot(rootId, parts, fn); if(!f){ try{ f=await R2.getFileAt(parts, fn); }catch(_){} } if(!f && isCloud && window._sfCloudThumbFile){ try{ f=await window._sfCloudThumbFile(rootId, rpathFull, fn); }catch(_){} } if(!f) continue; let t=await R2.getThumb(f, f.type||'', fn); if(!t && /\.dcm$/i.test(fn) && R2.dicomImage){ try{ t=await R2.dicomImage(f, 300); }catch(_){} } if(t){ const ic=box.querySelector('._pt-ic'); if(ic) ic.style.display='none'; box.insertAdjacentHTML('afterbegin','<img src="'+t+'" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000;z-index:1;">'); } }catch(_){}
                     } }
                     const ws=[]; for(let k=0;k<CONC;k++) ws.push(w()); await Promise.all(ws);
                 })();
@@ -9533,7 +9562,7 @@
                 (async()=>{ if(!R||!R.getFileAtRoot||!R.getThumb) return; try{ if(R.csReady) await R.csReady(); }catch(_){}
                     const cards=[].slice.call(grid.querySelectorAll('._sr-file')); let i=0; const CONC=3;
                     async function w(){ while(i<cards.length){ if(!window.__sfMergedActive) return; const el=cards[i++]; const box=el.querySelector('._pt-thumb'); if(!box||box.querySelector('img')) continue; const rid=el.getAttribute('data-rootid'); const parts=String(el.getAttribute('data-rpath')||'').split('/'); const fn=parts.pop();
-                        try{ const f=await R.getFileAtRoot(rid, parts, fn); if(!f) continue; let t=await R.getThumb(f, f.type||'', fn); if(!t && /\.dcm$/i.test(fn) && R.dicomImage){ try{ t=await R.dicomImage(f,300); }catch(_){} } if(t){ const ic=box.querySelector('._pt-ic'); if(ic) ic.style.display='none'; box.insertAdjacentHTML('afterbegin','<img src="'+t+'" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000;z-index:1;">'); } }catch(_){}
+                        try{ const _t0=R.savedThumb?await R.savedThumb(fn):''; if(_t0){ const ic=box.querySelector('._pt-ic'); if(ic) ic.style.display='none'; box.insertAdjacentHTML('afterbegin','<img src="'+_t0+'" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000;z-index:1;">'); continue; } const f=await R.getFileAtRoot(rid, parts, fn); if(!f) continue; let t=await R.getThumb(f, f.type||'', fn); if(!t && /\.dcm$/i.test(fn) && R.dicomImage){ try{ t=await R.dicomImage(f,300); }catch(_){} } if(t){ const ic=box.querySelector('._pt-ic'); if(ic) ic.style.display='none'; box.insertAdjacentHTML('afterbegin','<img src="'+t+'" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000;z-index:1;">'); } }catch(_){}
                     } }
                     const ws=[]; for(let k=0;k<CONC;k++) ws.push(w()); await Promise.all(ws);
                 })();
@@ -21482,7 +21511,8 @@ pdfjsScript,
             { k:['안녕','하이','hi','hello','ㅎㅇ','반가','처음','시작'], a:'안녕하세요! 😊 무엇이든 편하게 물어봐 주세요. 아래처럼 입력하시면 바로 안내해 드려요.\n• "회원가입" · "충전" · "출금/정산"\n• "상점 만들기" · "상품 등록" · "대문 이미지"\n• "상품 구매/결제" · "주문 상태" · "배송조회" · "구매확정" · "환불"\n• "기공소 의뢰서" · "리메이크/리페어" · "거래내역" · "채팅 알림"\n• 또는 "기능" 이라고 입력하면 전체 목록을 보여드려요.' },
             { k:['기능','메뉴','목록','도움말','help','뭐할','무엇을','사용법','이용방법'], a:'📖 이용 가이드 — 궁금한 항목을 입력해 주세요.\n1) 회원가입/로그인  2) 충전  3) 출금/정산\n4) 상점 만들기  5) 상품 등록(카드 미리보기)  6) 대문 이미지 편집\n7) 상품 구매/결제  8) 주문 상태(상단 고정 카드)  9) 배송/배송조회\n10) 구매확정  11) 환불  12) 기공소 의뢰서(간편/상세/PDF)\n13) 리메이크/리페어  14) 주문 관리(판매자)  15) 구매 목록  16) 매출·정산  17) 채팅/알림\n예) "출금 방법 알려줘"' },
             { k:['음성','말로','마이크','목소리'], a:'🎤 음성으로 조작: 메인 화면 오른쪽 위와 3D Viewer 도구 줄의 마이크 버튼을 누르고 말하면 됩니다. 메인에서는 "홍길동 환자 찾아 줘", "메세지 열어 줘"처럼, 뷰어에서는 "36번 임플란트 배치해 줘", "하악골 투명도 50퍼센트", "치아 모두 원위치"처럼 말해 보세요. 뷰어는 알아들은 작업을 먼저 보여 주고 [실행]을 눌러야 움직입니다. 말한 내용은 PC 안에서만 처리하며, 처음 한 번 인식 파일을 내려받습니다. 삭제·결제·전송은 메인에서 음성으로 실행하지 않습니다.' },
-            { k:['임플란트','식립','픽스처'], a:'🦷 임플란트 자동 배치: 3D Viewer에서 [모델 > 임플란트]를 열고 치식에서 번호를 고른 뒤 [자동 배치]를 누르세요. 앞뒤 치아의 치축 평균으로 각도를, 치근 길이로 길이를, 턱뼈 폭에서 3mm를 뺀 범위로 지름을 정하고 신경·상악동·옆 치아와의 거리를 함께 보여 줍니다. 조건이 맞지 않으면 놓지 않고 이유를 알려 줍니다. 계획을 돕는 초안이니 단면에서 꼭 확인해 주세요.' },
+            { k:['임플란트 보고서','임플란트 레포트','임플란트 리포트','수술 계획서','드릴','드릴 순서','드릴킷','드릴 키트','임플란트 라이브러리','제조사','오스템','osstem','덴티움','메가젠','네오','디오','스트라우만','straumann','노벨','nobel','astra','zimmer','blue sky','주변 병소','병소 수정'], a:'🦷 임플란트 제품·드릴·보고서\n1) 3D Viewer [모델 > 임플란트]의 [놓을 제품]에서 제품을 고르면 그 제품에 있는 지름·길이로만 놓입니다. Osstem(ETIII)·Dentium·MegaGen·Neobiotech·DIO·Straumann·Nobel Biocare·ZimVie·Dentsply Sirona·Blue Sky Bio가 들어 있어요.\n2) 놓은 임플란트를 누르면 크기·뼈 종류를 바꾸고 드릴 순서를 볼 수 있습니다. 드릴을 누르면 단면과 3D에 그 드릴이 끝까지 들어간 모습이 나옵니다. "일반"은 드릴 순서를 직접 적을 수 있어요.\n3) [보고서](또는 [기록 > 임플란트 보고서])를 누르면 단면 그림, 신경·상악동·옆 치아와의 거리, 뼈 두께, 드릴 순서, 서지컬 가이드, 주변 병소가 A4로 정리됩니다. 글자를 눌러 고치고 [PDF 저장]이나 [인쇄]를 누르세요.\n4) 주변 병소는 보고서 표나 [모델 > 의심 부위]의 [고치기]에서 판정·위치·지름·내용을 바꿀 수 있고, [직접 추가]도 됩니다. "병소 아님"으로 바꾸면 화면과 경고에서 빠집니다.\n※ 드릴 순서는 공개된 제조사 자료를 옮긴 참고값입니다. 수술 전에 제조사의 최신 설명서로 꼭 확인해 주세요. DIO와 AnyRidge는 정해진 순서를 확인하지 못해 크기만 들어 있습니다.' },
+            { k:['임플란트','식립','픽스처'], a:'🦷 임플란트 자동 배치: 3D Viewer에서 [모델 > 임플란트]를 열고 치식에서 번호를 고른 뒤 [자동 배치]를 누르세요. 앞뒤 치아의 치축 평균으로 각도를, 치근 길이로 길이를, 턱뼈 폭에서 3mm를 뺀 범위로 지름을 정하고 신경·상악동·옆 치아와의 거리를 함께 보여 줍니다. 조건이 맞지 않으면 놓지 않고 이유를 알려 줍니다. 계획을 돕는 초안이니 단면에서 꼭 확인해 주세요.\n\n• 고치기: 단면·파노라마·크로스섹션에서 몸통을 끌면 이동, 양 끝 동그라미는 각도, 끝 막대는 길이, 옆 막대는 지름이에요. 두 번 누르면 단면이 임플란트 방향에 맞춰집니다.\n• 지우기: 3D나 단면에서 오른쪽 클릭하면 지울지 먼저 물어봐요. 선택된(하이라이트) 임플란트는 Delete 키로 바로 지울 수 있고, Ctrl+Z로 되돌립니다.' },
             { k:['원위치','치아이동','치아 이동'], a:'🦷 치아 이동: 3D Viewer [모델 > 치아 이동]에서 치아에 마우스를 올리면 하늘색, 누르면 주황색으로 바뀌고 x·y·z축 화살표와 회전 고리로 움직입니다. 근관도 함께 움직이며, [모두 원위치]로 한 번에 되돌립니다. 스페이스 바를 누르면 화면의 선이 모두 사라졌다 다시 나타납니다.' },
             { k:['모델 저장','stl','모델저장'], a:'💾 모델 저장: 3D Viewer [치식 · Segment] 창의 [모델 저장]에서 치아 번호와 턱뼈·신경·스캔·가이드·임플란트를 골라 STL로 저장합니다. 여러 개면 zip 하나로 묶고, 임플란트 계획표(CSV)도 함께 저장할 수 있어요.' },
             { k:['회원','가입','로그인','계정','비밀번호'], a:'👤 회원가입/로그인: 가입 시 실명·은행·계좌를 입력하면 정산 지급과 세금계산서에 자동 반영됩니다. 사업자 회원은 사업자등록증·자격증 사진을 함께 올릴 수 있어요(모바일은 그 자리에서 촬영 가능). 가입 직후에는 공유폴더 백업 서비스를 위한 결제 카드 등록(선택)을 안내해 드려요(지금 청구되지 않습니다 · 나중에 지갑에서도 가능).' },
@@ -21491,8 +21521,11 @@ pdfjsScript,
             { k:['출금','정산','인출','정산지급','자동지급','계좌지급'], a:'🏦 정산 지급: 판매 대금은 구매확정 후 정산예정일(구매확정+3영업일 또는 배송완료+5영업일 중 빠른 날)이 되면 수수료(2.7%)를 제외한 금액이 가입 시 등록한 은행 계좌로 자동 입금됩니다. 별도 출금 신청이 필요 없어요. 지급 내역은 지갑의 거래/정산 내역에서 확인할 수 있습니다.' },
             { k:['카드등록','카드 등록','결제카드','카드 추가','카드없음','카드 안내','결제수단 등록'], a:'💳 카드 등록: 로그인하면 결제 카드 등록 안내가 떠요. [카드 등록하기]를 누르고 카드사 인증 창에서 카드 정보를 입력하면 끝! 등록만 하는 것이라 지금 청구되지 않아요. 나중에 하셔도 되고, 언제든 "내 지갑 ▸ + 카드 등록"에서 등록할 수 있습니다. 카드 정보는 서버에 저장되지 않고 카드사(PG)에서 안전하게 관리됩니다.' },
             { k:['공지','광고','배너','상단배너','공지사항','알림배너','마퀴','롤링','공지등록','광고등록'], a:'📢 [관리자] 공지·광고 배너: 화면 상단 중앙의 배너는 모든 사용자에게 보이는 공지/광고 영역이에요. 좌측 메뉴 "설정 ▸ 공지·광고"(관리자에게만 보임)에서 내용과 배경색·글자색을 바꿀 수 있고, 저장하면 즉시 모두에게 반영됩니다. 글씨가 길면 좌우로 자동 스크롤(마퀴)되어 읽기 편하게 표시되고, 마우스를 올리면 잠시 멈춰요. "배너 끄기(기본)"를 누르면 기본 안내 문구로 되돌아갑니다.' },
-            { k:['3d 도구','프리셋','볼륨 색','감마','면적','부피','단면 3d','hu','표면 거리','정합','맞추기','교합 접촉','치아 이동','구조만 보기','얼굴 정면','뷰어 도구','뼈','세팔로','측면 영상','sna','anb','서지컬 가이드','수술 가이드','임플란트 가이드','슬리브'], a:'🧊 3D Viewer 도구: 왼쪽 위 [보기·측정·모델·기록] 버튼에 마우스를 올리면(휴대폰은 누르면) 도구 상자가 펼쳐져요.\n\n• 보기: 확대, 화면 배치, 단면 3장(3D에 단면 표시), 구조만 보기(보이는 구조의 CT만 남기기), 얼굴 정면\n• 측정: 길이, 표면 거리(모델 표면을 따라 잰 거리), HU 측정, 면적·부피, 교합 접촉(위아래 치아가 가까운 곳을 색으로 표시), 세팔로\n• 모델: Segment, 스캔+치아, 정합, 치아 이동, 임플란트, 가이드\n• 기록: 펜, 레포트, 캡처\n\n정합은 [모델 ▸ 정합]에서 움직일 모델과 기준(다른 모델 또는 CT 표면)을 고르고 [맞추기]를 누르면 돼요. 맞추기 전후 오차를 숫자와 색으로 보여 주고, 확인한 뒤 [적용]하거나 [되돌리기]할 수 있어요.\n\n세팔로는 [측정 ▸ 세팔로]에서 CT로 측면 영상을 만들거나 사진·DICOM을 불러와요. 기준점(S, N, A, B …)을 찍으면 SNA·SNB·ANB·FMA 같은 각도가 바로 나오고, 3D 정중면에 겹쳐 옮기기·회전·크기·두 점 맞춤·10 mm 보정·FH선 수평을 할 수 있어요.\n\n서지컬 가이드는 구강스캔을 CT에 맞추고 임플란트를 놓은 뒤 [모델 ▸ 가이드]에서 만들어요. 띄움·두께·덮는 깊이·슬리브 둘레를 정하고 [가이드 만들기] → [STL 저장]을 누르세요. 저장한 STL은 불러온 스캔과 같은 좌표예요. 실제 수술에 쓰기 전에 모형에 맞춰 보고 치과의사가 꼭 확인해 주세요.\n\n뼈·연조직·기도 같은 표시 모양은 왼쪽 아래 작은 그림을 누르면 그림 목록에서 고를 수 있어요. HU 측정은 단면에서 두 점을 찍으면 그래프가 나오고, 점을 끌어 옮기거나 CSV로 저장할 수 있습니다.' },
-            { k:['ios 정합','스캔 정합','구강스캔 정합','ct ios','ct + ios','치관 분리','치관','치근','스캔+치아','치아 합치기','스캔 치아'], a:'🦷 구강스캔 + CT 치아: 3D Viewer에서 CT를 연 다음 상악·하악 구강스캔(STL·PLY·OBJ)을 끌어 놓으세요. CT 치아 Segment 결과가 있으면 스캔을 CT 치아에 자동으로 맞추고, 스캔에서 치관을 하나씩 나눈 뒤 CT 치근과 붙여 온전한 치아로 만들어요(약 30초~1분). 치아 결과가 아직 없으면 [모델 ▸ 스캔+치아] 창에서 함께 실행할 수 있어요.\n\n창에서 합친 치아·분리한 치관·잇몸·스캔 원본·CT 치아를 따로 켜고 끄고, 맞춤 오차(mm)도 볼 수 있어요. STL은 [STL 폴더 열기]에 치아별로 저장됩니다.\n\nAlpha K PC 앱 2.0.26 이상에서 되고, 스캔과 CT는 이 PC 밖으로 나가지 않아요. 결과는 원본과 함께 꼭 확인해 주세요.' },
+            { k:['3d 도구','프리셋','볼륨 색','감마','면적','부피','단면 3d','hu','표면 거리','정합','맞추기','교합 접촉','치아 이동','구조만 보기','얼굴 정면','뷰어 도구','뼈','세팔로','측면 영상','sna','anb','서지컬 가이드','수술 가이드','임플란트 가이드','슬리브','뷰어 저장'], a:'🧊 3D Viewer 도구: 왼쪽 위 [보기·측정·모델·기록] 버튼에 마우스를 올리면(휴대폰은 누르면) 도구 상자가 펼쳐져요.\n\n• 보기: 확대, 화면 배치, 단면 3장(3D에 단면 표시), 구조만 보기(보이는 구조의 CT만 남기기), 얼굴 정면\n• 측정: 길이, 표면 거리(모델 표면을 따라 잰 거리), HU 측정, 면적·부피, 교합 접촉(위아래 치아가 가까운 곳을 색으로 표시), 세팔로\n• 모델: Segment, 스캔+치아, 정합, 치아 이동, 교정, 임플란트, 가이드\n• 기록: 펜, 레포트, 캡처\n\n정합은 [모델 ▸ 정합]에서 움직일 모델과 기준(다른 모델 또는 CT 표면)을 고르고 [맞추기]를 누르면 돼요. 맞추기 전후 오차를 숫자와 색으로 보여 주고, 확인한 뒤 [적용]하거나 [되돌리기]할 수 있어요.\n\n세팔로는 [측정 ▸ 세팔로]에서 써요. 치아와 하악골 Segment가 있으면 계측점과 윤곽을 자동으로 찾고 교정 분석표와 보고서까지 만들어요. 사진·DICOM을 불러와 점을 직접 찍을 수도 있고, 3D 정중면에 겹쳐 옮기기·회전·크기·두 점 맞춤·10 mm 보정·FH선 수평을 할 수 있어요.\n\n서지컬 가이드는 구강스캔을 CT에 맞추고 임플란트를 놓은 뒤 [모델 ▸ 가이드]에서 만들어요. 띄움·두께·덮는 깊이·슬리브 둘레를 정하고 [가이드 만들기] → [STL 저장]을 누르세요. 저장한 STL은 불러온 스캔과 같은 좌표예요. 실제 수술에 쓰기 전에 모형에 맞춰 보고 치과의사가 꼭 확인해 주세요.\n\n뼈·연조직·기도 같은 표시 모양은 왼쪽 아래 작은 그림을 누르면 그림 목록에서 고를 수 있어요. HU 측정은 단면에서 두 점을 찍으면 그래프가 나오고, 점을 끌어 옮기거나 CSV로 저장할 수 있습니다.\n\n[저장]을 누르면 주 폴더에 파일이 만들어지고 파일카드가 바로 생겨요. 저장이 끝나면 파일 이름과 위치가 화면에 나오고 [폴더에서 보기]로 열 수 있어요. 저장한 뷰어 파일에는 CT와 화면 상태만 들어가니, 분할한 모델은 [모델 저장]으로 따로 저장해 주세요.' },
+            { k:['낭종','병소','염증','치근단','치근','의심 부위','육아종','cbctpai'], a:'🔎 치근 주변 의심 부위: 3D Viewer에서 치아 Segment를 마친 뒤 [모델 ▸ 의심 부위]에서 [의심 부위 찾기]를 누르세요. 치근 둘레의 뼈를 같은 CT의 주변 정상 뼈와 비교해, 낭종 같은 병소가 의심되는 범위를 3D·단면·파노라마·치식에 표시해요.\n\n• 목록이나 치식을 누르면 그 자리로 이동하고 지름·부피·CBCTPAI 점수를 볼 수 있어요.\n• 색은 CBCTPAI 점수를 뜻해요. 1점은 옅은 주황, 5점은 가장 진한 주황이에요.\n• 의심 부위가 아니면 ✕로 지우세요.\n\n진단이 아니며 낭종과 육아종은 CT 값으로 구분할 수 없어요. 지름 2mm보다 작은 변화는 놓칠 수 있으니 임상 검사로 확인해 주세요.' },
+            { k:['트레이싱','자동 트레이싱','세팔로 분석','교정 분석','교정 보고서','계측점','snb','fma','impa','wits','두부 계측','측모','분석법','steiner','스타이너','downs','다운스','tweed','트위드','ricketts','리케츠','mcnamara','맥나마라','jarabak','자라박','bjork','비욕'], a:'📐 세팔로 자동 트레이싱: 3D Viewer에서 치아와 하악골 Segment를 마친 뒤 [측정 ▸ 세팔로]를 누르면 큰 화면이 열리고, CT에서 계측점과 윤곽을 자동으로 찾아 그려요.\n\n• 점은 끌어서 고칠 수 있고, 값은 바로 다시 계산돼요. 주황색 점은 위치를 꼭 확인해 주세요.\n• 오른쪽 [분석법]에서 한국 성인 종합·Steiner·Downs·Tweed·Ricketts·McNamara·Björk-Jarabak 중 하나를 고르면 기준선·요약·분석표가 함께 바뀌어요. 한국 성인 종합 말고는 서양인 표준값이에요. 성별 표준값이 있는 분석법은 여·남·전체에서 고를 수 있어요.\n• [보고서]를 누르면 환자 정보·트레이싱·요약·분석표가 A4로 정리돼요. 위쪽 단추로 여러 분석법을 함께 넣을 수 있어요. 소견을 적고 [PDF 저장]이나 [인쇄]를 누르세요.\n\n촬영 범위 밖이라 못 찾은 점은 비워 두니 직접 찍어 주세요. 위아래 어금니가 떨어진 채 찍은 CT는 아래턱과 관련된 값이 실제 교합과 달라요. 수치는 참고 자료이고 진단은 의료진이 판단해 주세요.' },
+            { k:['교정','치아교정','교정 시뮬레이션','치열','가지런','투명교정','발치 교정','치아 배열','덧니'], a:'😁 교정 시뮬레이션: 3D Viewer에서 치아 Segment를 마친 뒤 [모델 ▸ 교정]에서 [이상 배열 만들기]를 누르면, 턱의 곡선과 치아 폭을 재서 치아를 가지런한 자리로 옮겨 보여 줘요.\n\n• 옮길 턱, 앞니가 움직일 수 있는 한도, 치아 사이를 다듬는 한도를 정할 수 있어요.\n• 빼는 것으로 계산할 치아는 치식에서 누르세요.\n• 단계 막대나 [재생]으로 옮겨 가는 과정을 보고, 치아별 이동량도 확인할 수 있어요.\n• [적용]하면 그 단계의 자리로 바뀌고 Ctrl+Z로 되돌릴 수 있어요. 적용 전에 창을 닫으면 원래 자리로 돌아갑니다.\n\n입을 벌리고 찍은 CT는 위아래 맞물림을 맞추지 않아요. 진단을 돕는 초안이니 뿌리·잇몸·관절 상태는 치과의사가 꼭 확인해 주세요.' },
+            { k:['ios 정합','스캔 정합','구강스캔 정합','ct ios','ct + ios','치관 분리','치관','치근','스캔+치아','치아 합치기','스캔 치아'], a:'🦷 구강스캔 + CT 치아: 3D Viewer에서 CT를 연 다음 상악·하악 구강스캔(STL·PLY·OBJ)을 끌어 놓으세요. CT 치아 Segment 결과가 있으면 창에서 [맞추기만] 또는 [치관 나누기]를 고를 수 있어요. [맞추기만]은 스캔을 CT 치아에 맞추기만 하고, [치관 나누기]는 치관을 하나씩 나눠 CT 치근과 붙인 온전한 치아까지 만들어요(약 30초~1분). 고르기 전에는 아무것도 자동으로 실행되지 않아요. 치아 결과가 아직 없으면 [모델 ▸ 스캔+치아] 창에서 함께 실행할 수 있어요.\n\n창에서 합친 치아·분리한 치관·잇몸·스캔 원본·CT 치아를 따로 켜고 끄고, 맞춤 오차(mm)도 볼 수 있어요. STL은 [STL 폴더 열기]에 치아별로 저장됩니다.\n\n[치관 나누기]는 Alpha K PC 앱 2.0.26 이상에서 되고, 스캔과 CT는 이 PC 밖으로 나가지 않아요. 결과는 원본과 함께 꼭 확인해 주세요.' },
             { k:['세그먼트','segment','ct segment','stl 만들','stl 변환','치아 분리','신경관','ct 분할','3d 모델 만들'], a:'🧠 CT Segment: CT 파일카드의 [Segment] 버튼을 누르면 구조 목록이 열려요. 치아·신경관·하악골·상악골·상악동·기도·근관 중 필요한 것만 골라 [실행]하거나 [전체 실행]할 수 있고, 여러 개를 누르면 차례로 처리됩니다. 실행 중이나 대기 중인 구조는 따로 취소할 수 있어요. 하악골·상악골·근관은 치아 분석이 함께 실행되니 치아를 먼저 하면 더 빨라요.\n\nAlpha K PC 앱에서만 되고, 영상은 외부로 보내지 않고 이 PC에서 처리해요. 엔진은 따로 설치할 필요 없이 처음 한 번 앱이 자동으로 내려받습니다(약 0.5GB). 메모리 여유가 적으면 먼저 알려 드리니 다른 프로그램을 닫고 실행해 주세요.\n\n3D Viewer 안에서도 왼쪽 위 [모델 ▸ Segment]로 똑같이 실행할 수 있고, 끝난 구조는 CT와 같은 좌표로 바로 겹쳐집니다. 거기서 구조별 켜기·끄기, 투명도, [보기 ▸ 구조만 보기]도 됩니다. STL 파일은 카드 메뉴(⋯) ▸ "STL 결과 폴더 열기"에서 볼 수 있어요. 결과는 진단 보조용이니 원본 CT와 함께 확인해 주세요.' },
             { k:['통합검색','검색범위','상점검색','파일검색','회원검색','검색어디'], a:'🔎 검색 안내: "상점검색" 화면의 통합검색은 상점·상품만, "파일검색" 화면의 통합검색은 내 파일(공유폴더)만 찾습니다. 사람(회원) 검색은 메신저(채팅)에서만 담당해요. 상점검색에서 검색창을 비우고 다시 검색하면 전체 상점 목록으로 초기화됩니다.' },
             { k:['세금계산서 엑셀','일괄발급','국세청','홈택스','엑셀 내려받기','세금계산서 다운로드','대량발급'], a:'🧾 [관리자] 국세청 일괄발급 엑셀: 영업관리 ▸ 세금계산서 탭 ▸ "발행 이력"에서 월/상태로 조회한 뒤, "국세청 일괄발급" 옆에 건수(1~1000)를 입력하고 [📥 엑셀 내려받기]를 누르세요. 홈택스의 전자(세금)계산서 일괄발급(100건 초과) 양식 순서로 내려받아집니다. 홈택스 ▸ 계산서·영수증·카드 ▸ 일괄/공동매입분 발급에서 [엑셀양식 내려받기]로 공식 양식을 받아 7행부터 붙여넣어 올리면 됩니다.' },
