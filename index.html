@@ -2182,6 +2182,10 @@
                 <div class="yt-ad-slot" id="yt-ad-slot"><span id="yt-ad-text">광고가 없을 경우 공지 사항이나 업데이트 내용이 나오는 곳</span></div>
                 <div class="topbar-right" style="display: flex; align-items: center; gap: 6px; flex:none;">
                     <!-- 모바일 검색 버튼 (검색바가 안 보일 때만) -->
+                    <!-- 🎤 음성 명령 (뷰어에는 따로 있음) -->
+                    <button id="rc-voice-btn" type="button" onclick="rcVoice()" title="말로 조작하기" aria-label="음성 명령" aria-pressed="false" style="flex:none;width:38px;height:38px;padding:0;display:inline-flex;align-items:center;justify-content:center;border:1px solid #34415c;border-radius:50%;background:transparent;color:inherit;cursor:pointer;">
+                        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+                    </button>
                     <button class="yt-mobile-search-btn" onclick="openMobileSearch()" aria-label="검색">
                         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
                     </button>
@@ -6708,7 +6712,7 @@
 
             // 구조 목록(실행 순서) — need: 치아 결과가 필요한 구조(없으면 엔진이 치아를 먼저 계산하고, 다음부터 재사용)
             const KINDS=[['individual_teeth','치아','치아를 하나씩 분리'],['nerve','신경관','하치조신경관 좌·우'],['mandible','하악골','아래턱뼈',1],['maxilla','상악골','위턱뼈',1],['sinus','상악동','좌·우 상악동'],['airway','기도','인두 기도'],['root_canal','근관','치아 속 근관',1]];
-            const NAME=Object.fromEntries(KINDS.map(k=>[k[0],k[1]]));
+            const NAME=Object.fromEntries(KINDS.map(k=>[k[0],k[1]]).concat([['ios','구강스캔 정합']]));
             const partOf = m => { m=String(m||'').toLowerCase().replace(/_/g,' '); const t=[['root canal','근관'],['mandible','하악골'],['maxilla','상악골'],['sinus','상악동'],['nerve','신경관'],['alveolar','신경관'],['airway','기도'],['pharynx','기도'],['tooth','치아'],['teeth','치아']].find(x=>m.indexOf(x[0])>=0); return t?' · '+t[1]:''; };   // 엔진 메시지 → 지금 처리 중인 구조
             function paint(el){
                 const box=el.querySelector('._pt-thumb'); if(!box) return; const ref=refOf(el), st=cache.get(keyOf(ref))||{state:'none'};
@@ -6813,23 +6817,30 @@
             }
 
             async function readItems(ref, res){ const A=api();
-                const items=await _rcMapLimit(res.artifacts, 4, async a=>{ const r=await A.read(ref,a.path); if(!r||!r.ok) return null; return { url:_rcBlob(new Blob([r.bytes],{type:'model/stl'})), path:a.path, tooth:a.tooth, structure:a.structure, side:a.side }; });
+                const items=await _rcMapLimit(res.artifacts, 4, async a=>{ const r=await A.read(ref,a.path); if(!r||!r.ok) return null; return { url:_rcBlob(new Blob([r.bytes],{type:'model/stl'})), path:a.path, tooth:a.tooth, structure:a.structure, side:a.side, arch:a.arch }; });
                 const ok=items.filter(Boolean), warnings=(res.warnings||[]).slice(); if(ok.length<items.length) warnings.push('STL '+(items.length-ok.length)+'개를 읽지 못했습니다.'); return {ok,warnings}; }
             // 🖥 뷰어 ↔ 앱 중계: 뷰어의 Segment 창이 보낸 요청을 앱에 넘기고, 진행 상태와 새로 끝난 구조의 STL을 돌려준다.
             const viewers=new Map();   // keyOf(ref) → Set<Window>
-            const lite=st=>{ const o=Object.assign({},st); delete o.thumb; return o; };
+            const lite=st=>{ const o=Object.assign({},st,{ios:!!(api()&&api().ios)}); delete o.thumb; return o; };
             function tellViewers(ref, st){ const set=viewers.get(keyOf(ref)); if(!set) return; set.forEach(w=>{ try{ if(w.closed) return set.delete(w); w.postMessage({type:'RAYCLOUD_SEG_STATE',ref:ref,st:lite(st)},location.origin); }catch(_){ set.delete(w); } }); }
             async function sendPart(ref, kind, only){ const wins=only?[only]:[...(viewers.get(keyOf(ref))||[])]; if(!wins.length) return;
                 try{ const res=await api().result(ref,[kind]); if(!res||!res.ok||!res.artifacts.length) return; const {ok,warnings}=await readItems(ref,res);
-                    if(ok.length) wins.forEach(w=>{ try{ w.postMessage({type:'RAYCLOUD_LOAD_SEG',ref:ref,kind:kind,seg:{jobId:res.jobId,source:res.source,warnings:warnings,items:ok}},location.origin); }catch(_){} }); }
+                    if(ok.length) wins.forEach(w=>{ try{ w.postMessage({type:'RAYCLOUD_LOAD_SEG',ref:ref,kind:kind,seg:{jobId:res.jobId,source:res.source,warnings:warnings,items:ok,registration:res.registration,token:res.token,names:res.names}},location.origin); }catch(_){} }); }
                 catch(e){ console.warn('[CT Segment] 뷰어로 결과 전달', e); } }
             window.addEventListener('message', async ev=>{ const d=ev.data; if(!d || d.type!=='RAYCLOUD_SEG' || ev.origin!==location.origin || !ev.source || !d.ref) return;
                 const A=api(), ref={rootId:String(d.ref.rootId||''),relDir:String(d.ref.relDir||'')}; if(!A||!A.parts||!ref.rootId) return;
                 const k=keyOf(ref); if(!viewers.has(k)) viewers.set(k,new Set()); viewers.get(k).add(ev.source);
                 const kinds=Array.isArray(d.segments)?d.segments.filter(x=>NAME[x]):undefined;
+                if(d.op==='status'){ const r=await A.status([ref],false); if(r&&r.ok) set(ref,r.items[0]); return; }
                 if(d.op==='start'){ const r=await A.start(ref,kinds,!!d.force); if(r&&!r.ok) ev.source.postMessage({type:'RAYCLOUD_SEG_STATE',ref:ref,problem:{error:r.error,code:r.code||''},segments:kinds},location.origin); }
                 else if(d.op==='cancel') await A.cancel(ref,kinds);
-                else if(d.op==='status'){ const r=await A.status([ref],false); if(r&&r.ok) set(ref,r.items[0]); } });
+                else if(d.op==='load'&&kinds&&kinds.length) sendPart(ref,kinds[0],ev.source);
+                else if(d.op==='folder'){ const r=await A.openFolder(ref); if(!r||!r.ok) showToast((r&&r.error)||'폴더를 열지 못했습니다.'); }
+                else if(d.op==='ios'){ const no=(error,code)=>ev.source.postMessage({type:'RAYCLOUD_SEG_STATE',ref:ref,problem:{error:error,code:code||''},segments:['ios']},location.origin);
+                    if(!A.ios) return no('앱을 최신 버전으로 업데이트하면 구강스캔을 CT 치아에 맞추고 하나로 합칠 수 있습니다.','old-app');
+                    try{ const scans={}; for(const k of ['upper','lower']){ const f=d.scans&&d.scans[k]; if(f instanceof Blob) scans[k]={name:String(f.name||k+'.ply'),bytes:new Uint8Array(await f.arrayBuffer())}; }
+                        const r=await A.ios(ref,scans,String(d.token||''),!!d.force); if(!r||!r.ok) no((r&&r.error)||'구강스캔 정합을 시작하지 못했습니다.',r&&r.code); }
+                    catch(e){ no((e&&e.message)||String(e)); } } });
 
             // 뷰어로 보내는 CT payload에 완료된 STL을 함께 싣는다(없으면 기존 payload 그대로).
             window._segAttach = async function(payload, rootId, pathArr){
@@ -6859,7 +6870,7 @@
                     const nm=NAME[d.finished]; if(!nm) return;
                     if(d.failed){ showToast('CT Segment · '+nm+' 실패: '+((d.errors||{})[d.finished]||'알 수 없는 오류')); if(!BUSY[d.state] && d.count) makeThumb(ref); return; }
                     if(d.cancelled){ if(!BUSY[d.state]){ showToast('CT Segment를 취소했습니다.'+(d.count?' 끝난 구조는 그대로 있어요.':'')); if(d.count) makeThumb(ref); } return; }
-                    sendPart(ref, d.finished); makeThumb(ref);
+                    sendPart(ref, d.finished); if(d.finished==='ios'){ showToast('✅ 구강스캔을 CT 치아에 맞추고 합쳤습니다.'); return; } makeThumb(ref);
                     showToast('✅ '+nm+' 세그먼트 완료'+(BUSY[d.state]?' · 다음 구조를 진행합니다.':' — 더블클릭하면 CT와 함께 열립니다.')); return; }
                 if(BUSY[d.state] || (old && old.state===d.state)) return;
                 if(d.state==='succeeded'){ showToast('✅ CT Segment 완료 · STL '+d.count+'개'+((d.warnings||[]).length?' (경고 '+d.warnings.length+'건)':'')+' — 더블클릭하면 CT와 함께 열립니다.'); makeThumb(ref); }
@@ -7071,7 +7082,7 @@
                         if(!window.__rcViewerDock){ window.__rcViewerDock=true; document.body.classList.add('rc-vdock'); try{ window._rcEnsureDockSplitter&&window._rcEnsureDockSplitter(); }catch(_){} try{ window._rcDockStart&&window._rcDockStart(); }catch(_){} }
                         var _cur=parseInt(document.documentElement.style.getPropertyValue('--rc-dock-grid-h')||'0',10)||0;
                         if(_cur<=40) document.documentElement.style.setProperty('--rc-dock-grid-h','320px');   // 카드가 보이는 높이
-                        if(ov){ try{ ov.__lvMaxed=false; ov.__lvFloat=false; ov.style.display='flex'; ov.style.pointerEvents=''; ov.__lvHidden=false; var _f=ov.querySelector('#_lv-frame'); if(_f && (!_f.src || _f.src.indexOf('about:blank')>=0)){ _f.src='/cbct_suite.html?v='+Date.now(); } }catch(_){} }
+                        if(ov){ try{ ov.__lvMaxed=false; ov.__lvFloat=false; ov.style.display='flex'; ov.style.pointerEvents=''; ov.__lvHidden=false; var _f=ov.querySelector('#_lv-frame'); if(_f && (!_f.src || _f.src.indexOf('about:blank')>=0)){ _f.src='/cbct_suite.html'; } }catch(_){} }
                         try{ if(window.__rcFitViewer){ window.__rcFitViewer(); setTimeout(window.__rcFitViewer,160); setTimeout(window.__rcFitViewer,440); } }catch(_){}
                     }catch(_){}
                 }, 2200);
@@ -7477,7 +7488,7 @@
                   +'<button id="_lv-wclose" title="닫기" class="_lv-wbtn _lv-wclose"><svg width="13" height="13" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"></line><line x1="18" y1="6" x2="6" y2="18"></line></svg></button>'
                 +'</div>'
               +'</div>'
-              + '<iframe id="_lv-frame" src="/cbct_suite.html?v='+Date.now()+'" style="flex:1 1 auto;min-height:0;border:0;width:100%;background:#000;" allow="fullscreen"></iframe>'
+              + '<iframe id="_lv-frame" src="/cbct_suite.html" style="flex:1 1 auto;min-height:0;border:0;width:100%;background:#000;" allow="fullscreen"></iframe>'
               + '<div id="_lv-stat" style="position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);color:#e2e8f0;background:rgba(15,23,42,.92);padding:15px 22px;border-radius:12px;font-size:13px;font-weight:600;pointer-events:none;text-align:center;min-width:190px;box-shadow:0 10px 34px rgba(0,0,0,.5);"><style>@keyframes lvIndet{0%{transform:translateX(-120%)}100%{transform:translateX(300%)}}</style>실시간 뷰어 준비 중…<div style="margin-top:11px;height:6px;border-radius:6px;background:rgba(120,170,220,.22);overflow:hidden;position:relative;"><div style="position:absolute;top:0;left:0;height:100%;width:38%;border-radius:6px;background:linear-gradient(90deg,#7fb4ff,#36e0cc);animation:lvIndet 1.15s linear infinite;"></div></div></div>'
               + '<div id="_lv-empty" style="position:absolute;top:34px;left:0;right:0;bottom:0;z-index:30;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;background:#070b10;pointer-events:none;padding:24px;text-align:center;">'
                 + '<svg width="168" height="128" viewBox="0 0 168 128" fill="none">'
@@ -7650,7 +7661,7 @@
                     const sw=(window.screen&&screen.availWidth)||window.innerWidth||1200, sh=(window.screen&&screen.availHeight)||window.innerHeight||800;
                     const w=Math.min(1280,Math.round(sw*0.62)), h=Math.min(920,Math.round(sh*0.86));
                     const feat='popup=yes,width='+w+',height='+h+',left='+((window.screen&&screen.availLeft)||0)+',top='+((window.screen&&screen.availTop)||0)+',resizable=yes,scrollbars=yes';
-                    const win=window.open('/cbct_suite.html?v='+Date.now()+'&popout=1','rcViewerWin',feat);
+                    const win=window.open('/cbct_suite.html?popout=1','rcViewerWin',feat);
                     // 🪟 Electron에선 핸들러가 창을 열어도 window.open이 null을 반환할 수 있다 → 실패로 단정하지 않고,
                     //    별도 창의 CBCT_READY(onMsg의 ev.source 포착)로 창 핸들을 잡아 임베드를 숨긴다. 2.5초 내 못 잡으면 안내.
                     if(!win){ try{ ov.__lvReadyReplay=_lvPopReplay; }catch(_){} setTimeout(()=>{ try{ if(!(ov.__lvWin && !ov.__lvWin.closed)){ showToast('뷰어 새 창을 열지 못했습니다. 앱을 최신 버전으로 업데이트해 주세요.'); } }catch(_){} }, 2500); return; }
@@ -7748,7 +7759,7 @@
                 toggle:()=>{ ((ov.style.display==='none')||ov.__lvHidden)?_lvShow():_lvHide(); },
                 isOpen:()=>!((ov.style.display==='none')||ov.__lvHidden),
                 // 🔄 뷰어 새로 시작 — iframe 리로드 + 준비상태/큐 초기화(환자 전환 시 이전 3D 데이터 잔존 방지)
-                reset:()=>{ try{ viewerReady=false; queue.length=0; ov.__lvMaxed=false; try{ window.__rcApplied=[]; }catch(_){} const _f=ov.querySelector('#_lv-frame')||fr; if(_f) _f.src='/cbct_suite.html?v='+Date.now(); try{ stat.style.display=''; }catch(_){} try{ const _emp=ov.querySelector('#_lv-empty'); if(_emp) _emp.style.display='flex'; }catch(_){} }catch(_){} },
+                reset:()=>{ try{ viewerReady=false; queue.length=0; ov.__lvMaxed=false; try{ window.__rcApplied=[]; }catch(_){} const _f=ov.querySelector('#_lv-frame')||fr; if(_f) _f.src='/cbct_suite.html'; try{ stat.style.display=''; }catch(_){} try{ const _emp=ov.querySelector('#_lv-empty'); if(_emp) _emp.style.display='flex'; }catch(_){} }catch(_){} },
                 loadPath:_lvLoadFile };
             /* ⚠️ loadRefs(_lvLoadDescs)는 아래 IIFE 안에서 선언되므로 여기서 참조하면 ReferenceError로 __rcLV 생성 자체가 실패한다.
                → __rcLV 생성 후 IIFE 내부에서 window.__rcLV.loadRefs = _lvLoadDescs 로 연결한다(스코프 버그 수정). */
@@ -21223,9 +21234,12 @@ pdfjsScript,
         window.__notifSound = (function() {
             try {
                 // 800Hz 0.2초 sine wave
-                const ctx = new (window.AudioContext || window.webkitAudioContext)();
+                // 소리 장치를 여는 데 1초 넘게 걸리는 PC가 있어, 첫 화면이 아니라 처음 울릴 때 연다
+                let ctx = null;
                 return function play() {
                     try {
+                        if (!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)();
+                        if (ctx.state === 'suspended') ctx.resume().catch(function(){});
                         const osc = ctx.createOscillator();
                         const gain = ctx.createGain();
                         osc.frequency.value = 880;
@@ -21441,18 +21455,44 @@ pdfjsScript,
             // 🤖 AI 상담원 자동응답 (관리자 계정과의 대화방)
             if(activeChatFriend === '이재준' && window.aiBotReply) { setTimeout(()=>{ appendMainMessage('이재준', window.aiBotReply(msg), ''); }, 500); }
         }
+        // 🎤 음성 명령(메인) — 화면 열기·찾기만 한다. 삭제·결제·전송·로그아웃처럼 되돌리기 어려운 버튼은 말로 누르지 않는다.
+        window.rcVoiceFind = function(t){
+            const V=window.RCVoice, w=(...x)=>V.word(t,...x), h=(...x)=>V.has(t,...x), no=/삭제|결제|송금|보내|전송|탈퇴|승인|환불|주문|구매|취소|로그아웃|발행|저장|지급|정산|초기화|수락|거절|해지|끊|통화|제출|충전|출금|확정/;
+            const pt=/^(.{2,12}?)(?:환자)?(?:를|을)?(?:검색|찾아|찾기)/.exec(t)||/^(?:환자)(.{2,12}?)(?:를|을)?(?:검색|찾아|보여)/.exec(t);
+            if(pt&&!/^(환자|파일|상점|통합|파트너|친구|메신저|메세지|메시지)$/.test(pt[1])){ const q=pt[1].replace(/^환자/,'').replace(/환자$/,''); if(q&&!/상점|파일/.test(q)) return {say:'"'+q+'" 환자 찾기', run(){ const i=document.getElementById('sb-pt-q'); if(!i||!window._sbPatientFilter)return false; if(!i.getClientRects().length)openSharedFolderPanel(); setTimeout(()=>{ i.value=q; window._sbPatientFilter(q); },300); }}; }
+            const go=(say,run)=>({say,run});
+            if(h('파일검색','공유폴더','환자목록','환자리스트')||w('홈으로','처음화면')) return go('파일 검색 열기',()=>{ openSharedFolderPanel(); });
+            if(w('프로필','내정보')) return go('내 정보 열기',()=>{ openProfileModal(); });
+            if(h('화면키보드')) return go('화면 키보드 열기',()=>{ openScreenKeyboard(); });
+            const D=(tab,say)=>go(say,()=>{ const d=document.getElementById('messenger-drawer'); if(!d||!d.getClientRects().length||!d.classList.contains('open'))toggleMessengerDrawer(); switchDrawerTab(tab); });
+            if(w('파트너','친구')) return D('friends','파트너 목록 열기'); if(w('메신저','메세지','메시지','채팅','대화')) return D('messages','메세지 열기');
+            const T=(id,say)=>go(say,()=>{ switchTab(id); });
+            if(h('구매내역','구매목록','주문내역')||w('구매')) return T('my-purchases','구매 내역 열기'); if(h('판매관리','매출')) return go('판매 관리 열기',()=>{ openSalesMgmt(); }); if(h('내상점')) return T('my-store','내 상점 열기'); if(h('상점검색','상점찾기')||w('상점','쇼핑')) return T('market','상점 검색 열기'); if(w('지갑','카드관리','결제관리')) return T('wallet','내 지갑 열기');
+            if(no.test(t)) return {no:'삭제·결제·전송 같은 작업은 음성으로 하지 않습니다. 화면에서 직접 눌러 주세요'};
+            const b=V.byButton(t,document,no); return b?go("'"+b.name+"' 열기",()=>{ b.b.click(); }):null;
+        };
+        window.rcVoice = async function(){
+            const b=document.getElementById('rc-voice-btn'); if(b&&b.getAttribute('aria-pressed')==='true'){ window.RCVoice.close(); return; }
+            try{ if(!window.RCVoice) await new Promise((ok,no)=>{ const s=document.createElement('script'); s.src='/voice.js'; s.onload=ok; s.onerror=no; document.head.appendChild(s); }); }catch(_){ alert('음성 기능을 불러오지 못했습니다. 잠시 뒤 다시 눌러 주세요.'); return; }
+            window.RCVoice.listen({ find:window.rcVoiceFind, words:['메세지','메신저','파트너','상점','구매내역','환자','찾아','검색','프로필','지갑','공유폴더','판매관리'], button:b, hint:'예: 홍길동 환자 찾아 줘', examples:['홍길동 환자 찾아 줘','메세지 열어 줘','구매 내역 보여 줘','상점 검색'] });
+        };
         // 🤖 AI 상담원 지식베이스 — 기능이 추가/변경될 때 이 배열만 갱신하면 항상 최신 안내 가능.
         //   각 항목: { k:[키워드...], a:'친절한 안내' }. 위에서부터 매칭.
         window.AI_KB = [
             { k:['안녕','하이','hi','hello','ㅎㅇ','반가','처음','시작'], a:'안녕하세요! 😊 무엇이든 편하게 물어봐 주세요. 아래처럼 입력하시면 바로 안내해 드려요.\n• "회원가입" · "충전" · "출금/정산"\n• "상점 만들기" · "상품 등록" · "대문 이미지"\n• "상품 구매/결제" · "주문 상태" · "배송조회" · "구매확정" · "환불"\n• "기공소 의뢰서" · "리메이크/리페어" · "거래내역" · "채팅 알림"\n• 또는 "기능" 이라고 입력하면 전체 목록을 보여드려요.' },
             { k:['기능','메뉴','목록','도움말','help','뭐할','무엇을','사용법','이용방법'], a:'📖 이용 가이드 — 궁금한 항목을 입력해 주세요.\n1) 회원가입/로그인  2) 충전  3) 출금/정산\n4) 상점 만들기  5) 상품 등록(카드 미리보기)  6) 대문 이미지 편집\n7) 상품 구매/결제  8) 주문 상태(상단 고정 카드)  9) 배송/배송조회\n10) 구매확정  11) 환불  12) 기공소 의뢰서(간편/상세/PDF)\n13) 리메이크/리페어  14) 주문 관리(판매자)  15) 구매 목록  16) 매출·정산  17) 채팅/알림\n예) "출금 방법 알려줘"' },
+            { k:['음성','말로','마이크','목소리'], a:'🎤 음성으로 조작: 메인 화면 오른쪽 위와 3D Viewer 도구 줄의 마이크 버튼을 누르고 말하면 됩니다. 메인에서는 "홍길동 환자 찾아 줘", "메세지 열어 줘"처럼, 뷰어에서는 "36번 임플란트 배치해 줘", "하악골 투명도 50퍼센트", "치아 모두 원위치"처럼 말해 보세요. 뷰어는 알아들은 작업을 먼저 보여 주고 [실행]을 눌러야 움직입니다. 말한 내용은 PC 안에서만 처리하며, 처음 한 번 인식 파일을 내려받습니다. 삭제·결제·전송은 메인에서 음성으로 실행하지 않습니다.' },
+            { k:['임플란트','식립','픽스처'], a:'🦷 임플란트 자동 배치: 3D Viewer에서 [모델 > 임플란트]를 열고 치식에서 번호를 고른 뒤 [자동 배치]를 누르세요. 앞뒤 치아의 치축 평균으로 각도를, 치근 길이로 길이를, 턱뼈 폭에서 3mm를 뺀 범위로 지름을 정하고 신경·상악동·옆 치아와의 거리를 함께 보여 줍니다. 조건이 맞지 않으면 놓지 않고 이유를 알려 줍니다. 계획을 돕는 초안이니 단면에서 꼭 확인해 주세요.' },
+            { k:['원위치','치아이동','치아 이동'], a:'🦷 치아 이동: 3D Viewer [모델 > 치아 이동]에서 치아에 마우스를 올리면 하늘색, 누르면 주황색으로 바뀌고 x·y·z축 화살표와 회전 고리로 움직입니다. 근관도 함께 움직이며, [모두 원위치]로 한 번에 되돌립니다. 스페이스 바를 누르면 화면의 선이 모두 사라졌다 다시 나타납니다.' },
+            { k:['모델 저장','stl','모델저장'], a:'💾 모델 저장: 3D Viewer [치식 · Segment] 창의 [모델 저장]에서 치아 번호와 턱뼈·신경·스캔·가이드·임플란트를 골라 STL로 저장합니다. 여러 개면 zip 하나로 묶고, 임플란트 계획표(CSV)도 함께 저장할 수 있어요.' },
             { k:['회원','가입','로그인','계정','비밀번호'], a:'👤 회원가입/로그인: 가입 시 실명·은행·계좌를 입력하면 정산 지급과 세금계산서에 자동 반영됩니다. 사업자 회원은 사업자등록증·자격증 사진을 함께 올릴 수 있어요(모바일은 그 자리에서 촬영 가능). 가입 직후에는 공유폴더 백업 서비스를 위한 결제 카드 등록(선택)을 안내해 드려요(지금 청구되지 않습니다 · 나중에 지갑에서도 가능).' },
             { k:['가맹점','심사','mid','가입완료','사업자등록증','자격증','결제제한','심사중','승인대기'], a:'🏷 가맹점 심사(MID 발급): 기공소 등 사업자 회원은 가입 시 사업자등록증·자격증 사진을 올릴 수 있어요(모바일은 바로 촬영). 가입 후 바로 로그인·이용이 가능하지만, 신한카드 결제대행(KICC) 가맹점 심사와 MID 발급이 끝나기 전까지는 결제(판매 대금 수취)만 제한됩니다. 관리자가 KICC에서 받은 MID를 입력하면 가입이 완료되어 결제가 열려요. (관리자: "가맹점 심사·MID 발급" 화면에서 회원별 심사 PDF 다운로드 · MID 입력 · 신규 가입자 자동 이메일 발송을 설정할 수 있습니다.) MID를 잘못 입력했으면 관리자 회원 목록에서 해당 회원을 열어(회원 정보 보기) "KICC 가맹점 MID" 값을 고쳐 저장하면 됩니다. 값을 비우고 저장하면 그 가맹점은 결제가 다시 차단되고 심사 대기로 돌아갑니다.' },
             { k:['충전','입금','잔액','결제수단'], a:'💳 결제: 모든 결제는 카드로 진행됩니다(잔액·충전 기능은 종료). 카드 결제는 결제창에서 안전하게 진행되며 카드 정보는 서버에 저장되지 않아요. 정기 결제용 카드는 "내 지갑 > 결제 관리"에서 한 번 등록하면 다음부터 자동 결제됩니다.' },
             { k:['출금','정산','인출','정산지급','자동지급','계좌지급'], a:'🏦 정산 지급: 판매 대금은 구매확정 후 정산예정일(구매확정+3영업일 또는 배송완료+5영업일 중 빠른 날)이 되면 수수료(2.7%)를 제외한 금액이 가입 시 등록한 은행 계좌로 자동 입금됩니다. 별도 출금 신청이 필요 없어요. 지급 내역은 지갑의 거래/정산 내역에서 확인할 수 있습니다.' },
             { k:['카드등록','카드 등록','결제카드','카드 추가','카드없음','카드 안내','결제수단 등록'], a:'💳 카드 등록: 로그인하면 결제 카드 등록 안내가 떠요. [카드 등록하기]를 누르고 카드사 인증 창에서 카드 정보를 입력하면 끝! 등록만 하는 것이라 지금 청구되지 않아요. 나중에 하셔도 되고, 언제든 "내 지갑 ▸ + 카드 등록"에서 등록할 수 있습니다. 카드 정보는 서버에 저장되지 않고 카드사(PG)에서 안전하게 관리됩니다.' },
             { k:['공지','광고','배너','상단배너','공지사항','알림배너','마퀴','롤링','공지등록','광고등록'], a:'📢 [관리자] 공지·광고 배너: 화면 상단 중앙의 배너는 모든 사용자에게 보이는 공지/광고 영역이에요. 좌측 메뉴 "설정 ▸ 공지·광고"(관리자에게만 보임)에서 내용과 배경색·글자색을 바꿀 수 있고, 저장하면 즉시 모두에게 반영됩니다. 글씨가 길면 좌우로 자동 스크롤(마퀴)되어 읽기 편하게 표시되고, 마우스를 올리면 잠시 멈춰요. "배너 끄기(기본)"를 누르면 기본 안내 문구로 되돌아갑니다.' },
-            { k:['3d 도구','프리셋','볼륨 색','감마','면적','부피','단면 3d','hu','표면 거리','정합','맞추기','교합 접촉','치아 이동','구조만 보기','얼굴 정면','뷰어 도구','뼈'], a:'🧊 3D Viewer 도구: 왼쪽 위 [보기·측정·모델·기록] 버튼에 마우스를 올리면(휴대폰은 누르면) 도구 상자가 펼쳐져요.\n\n• 보기: 확대, 화면 배치, 단면 3장(3D에 단면 표시), 구조만 보기(보이는 구조의 CT만 남기기), 얼굴 정면\n• 측정: 길이, 표면 거리(모델 표면을 따라 잰 거리), HU 측정, 면적·부피, 교합 접촉(위아래 치아가 가까운 곳을 색으로 표시)\n• 모델: Segment, 정합, 치아 이동, 임플란트\n• 기록: 펜, 레포트, 캡처\n\n정합은 [모델 ▸ 정합]에서 움직일 모델과 기준(다른 모델 또는 CT 표면)을 고르고 [맞추기]를 누르면 돼요. 맞추기 전후 오차를 숫자와 색으로 보여 주고, 확인한 뒤 [적용]하거나 [되돌리기]할 수 있어요.\n\n뼈·연조직·기도 같은 표시 모양은 왼쪽 아래 작은 그림을 누르면 그림 목록에서 고를 수 있어요. HU 측정은 단면에서 두 점을 찍으면 그래프가 나오고, 점을 끌어 옮기거나 CSV로 저장할 수 있습니다.' },
+            { k:['3d 도구','프리셋','볼륨 색','감마','면적','부피','단면 3d','hu','표면 거리','정합','맞추기','교합 접촉','치아 이동','구조만 보기','얼굴 정면','뷰어 도구','뼈','세팔로','측면 영상','sna','anb','서지컬 가이드','수술 가이드','임플란트 가이드','슬리브'], a:'🧊 3D Viewer 도구: 왼쪽 위 [보기·측정·모델·기록] 버튼에 마우스를 올리면(휴대폰은 누르면) 도구 상자가 펼쳐져요.\n\n• 보기: 확대, 화면 배치, 단면 3장(3D에 단면 표시), 구조만 보기(보이는 구조의 CT만 남기기), 얼굴 정면\n• 측정: 길이, 표면 거리(모델 표면을 따라 잰 거리), HU 측정, 면적·부피, 교합 접촉(위아래 치아가 가까운 곳을 색으로 표시), 세팔로\n• 모델: Segment, 스캔+치아, 정합, 치아 이동, 임플란트, 가이드\n• 기록: 펜, 레포트, 캡처\n\n정합은 [모델 ▸ 정합]에서 움직일 모델과 기준(다른 모델 또는 CT 표면)을 고르고 [맞추기]를 누르면 돼요. 맞추기 전후 오차를 숫자와 색으로 보여 주고, 확인한 뒤 [적용]하거나 [되돌리기]할 수 있어요.\n\n세팔로는 [측정 ▸ 세팔로]에서 CT로 측면 영상을 만들거나 사진·DICOM을 불러와요. 기준점(S, N, A, B …)을 찍으면 SNA·SNB·ANB·FMA 같은 각도가 바로 나오고, 3D 정중면에 겹쳐 옮기기·회전·크기·두 점 맞춤·10 mm 보정·FH선 수평을 할 수 있어요.\n\n서지컬 가이드는 구강스캔을 CT에 맞추고 임플란트를 놓은 뒤 [모델 ▸ 가이드]에서 만들어요. 띄움·두께·덮는 깊이·슬리브 둘레를 정하고 [가이드 만들기] → [STL 저장]을 누르세요. 저장한 STL은 불러온 스캔과 같은 좌표예요. 실제 수술에 쓰기 전에 모형에 맞춰 보고 치과의사가 꼭 확인해 주세요.\n\n뼈·연조직·기도 같은 표시 모양은 왼쪽 아래 작은 그림을 누르면 그림 목록에서 고를 수 있어요. HU 측정은 단면에서 두 점을 찍으면 그래프가 나오고, 점을 끌어 옮기거나 CSV로 저장할 수 있습니다.' },
+            { k:['ios 정합','스캔 정합','구강스캔 정합','ct ios','ct + ios','치관 분리','치관','치근','스캔+치아','치아 합치기','스캔 치아'], a:'🦷 구강스캔 + CT 치아: 3D Viewer에서 CT를 연 다음 상악·하악 구강스캔(STL·PLY·OBJ)을 끌어 놓으세요. CT 치아 Segment 결과가 있으면 스캔을 CT 치아에 자동으로 맞추고, 스캔에서 치관을 하나씩 나눈 뒤 CT 치근과 붙여 온전한 치아로 만들어요(약 30초~1분). 치아 결과가 아직 없으면 [모델 ▸ 스캔+치아] 창에서 함께 실행할 수 있어요.\n\n창에서 합친 치아·분리한 치관·잇몸·스캔 원본·CT 치아를 따로 켜고 끄고, 맞춤 오차(mm)도 볼 수 있어요. STL은 [STL 폴더 열기]에 치아별로 저장됩니다.\n\nAlpha K PC 앱 2.0.26 이상에서 되고, 스캔과 CT는 이 PC 밖으로 나가지 않아요. 결과는 원본과 함께 꼭 확인해 주세요.' },
             { k:['세그먼트','segment','ct segment','stl 만들','stl 변환','치아 분리','신경관','ct 분할','3d 모델 만들'], a:'🧠 CT Segment: CT 파일카드의 [Segment] 버튼을 누르면 구조 목록이 열려요. 치아·신경관·하악골·상악골·상악동·기도·근관 중 필요한 것만 골라 [실행]하거나 [전체 실행]할 수 있고, 여러 개를 누르면 차례로 처리됩니다. 실행 중이나 대기 중인 구조는 따로 취소할 수 있어요. 하악골·상악골·근관은 치아 분석이 함께 실행되니 치아를 먼저 하면 더 빨라요.\n\nAlpha K PC 앱에서만 되고, 영상은 외부로 보내지 않고 이 PC에서 처리해요. 엔진은 따로 설치할 필요 없이 처음 한 번 앱이 자동으로 내려받습니다(약 0.5GB). 메모리 여유가 적으면 먼저 알려 드리니 다른 프로그램을 닫고 실행해 주세요.\n\n3D Viewer 안에서도 왼쪽 위 [모델 ▸ Segment]로 똑같이 실행할 수 있고, 끝난 구조는 CT와 같은 좌표로 바로 겹쳐집니다. 거기서 구조별 켜기·끄기, 투명도, [보기 ▸ 구조만 보기]도 됩니다. STL 파일은 카드 메뉴(⋯) ▸ "STL 결과 폴더 열기"에서 볼 수 있어요. 결과는 진단 보조용이니 원본 CT와 함께 확인해 주세요.' },
             { k:['통합검색','검색범위','상점검색','파일검색','회원검색','검색어디'], a:'🔎 검색 안내: "상점검색" 화면의 통합검색은 상점·상품만, "파일검색" 화면의 통합검색은 내 파일(공유폴더)만 찾습니다. 사람(회원) 검색은 메신저(채팅)에서만 담당해요. 상점검색에서 검색창을 비우고 다시 검색하면 전체 상점 목록으로 초기화됩니다.' },
             { k:['세금계산서 엑셀','일괄발급','국세청','홈택스','엑셀 내려받기','세금계산서 다운로드','대량발급'], a:'🧾 [관리자] 국세청 일괄발급 엑셀: 영업관리 ▸ 세금계산서 탭 ▸ "발행 이력"에서 월/상태로 조회한 뒤, "국세청 일괄발급" 옆에 건수(1~1000)를 입력하고 [📥 엑셀 내려받기]를 누르세요. 홈택스의 전자(세금)계산서 일괄발급(100건 초과) 양식 순서로 내려받아집니다. 홈택스 ▸ 계산서·영수증·카드 ▸ 일괄/공동매입분 발급에서 [엑셀양식 내려받기]로 공식 양식을 받아 7행부터 붙여넣어 올리면 됩니다.' },

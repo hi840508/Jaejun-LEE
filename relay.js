@@ -91,7 +91,8 @@ let publicKey, privateKey;
     }
 })();
 
-app.get('/', (req, res) => { res.set('Cache-Control', 'no-cache, no-store, must-revalidate'); res.set('Pragma', 'no-cache'); res.set('Expires', '0'); res.sendFile(path.join(__dirname, 'index.html')); });
+// 열 때마다 서버에 새 버전인지 묻되(항상 최신), 바뀌지 않았으면 304로 끝내 1MB를 다시 받지 않는다
+app.get('/', (req, res) => { res.set('Cache-Control', 'no-cache'); res.sendFile('index.html', { root: __dirname, cacheControl: false }); });
 
 // ===================== #10/#11: Alpha K 외부 공유 링크(실제·14일 만료) + 이메일 발송 =====================
 let nodemailer = null;
@@ -437,12 +438,14 @@ function _serveViewerAsset(res, name) {
     if (!fs.existsSync(p)) return res.status(404).send('viewer not published yet');
     res.type(ct);
     res.setHeader('Cache-Control', 'no-cache, must-revalidate');   // 뷰어 수정이 즉시 반영되도록(같은 출처, 오버헤드 작음)
-    fs.createReadStream(p).pipe(res);
+    res.sendFile(name, { root: VIEWER_DIR, cacheControl: false });   // 수정 시각을 함께 보내 안 바뀐 파일은 304(뷰어 한 번에 약 1.6MB 절약)
 }
 app.get('/cbct_suite.html', (req, res) => _serveViewerAsset(res, 'cbct_suite.html'));
 app.get('/ict_face.js', (req, res) => _serveViewerAsset(res, 'ict_face.js'));
 app.get('/ict_facemesh.js', (req, res) => _serveViewerAsset(res, 'ict_facemesh.js'));
 app.get('/ict_teeth.js', (req, res) => _serveViewerAsset(res, 'ict_teeth.js'));
+// 음성 명령 부품(메인·뷰어 공용). 뷰어와 같은 폴더에 올린다
+app.get('/voice.js', (req, res) => { const p = path.join(VIEWER_DIR, 'voice.js'); if (!fs.existsSync(p)) return res.status(404).end(); res.type('application/javascript; charset=utf-8'); res.setHeader('Cache-Control', 'no-cache, must-revalidate'); res.sendFile('voice.js', { root: VIEWER_DIR, cacheControl: false }); });
 // 뷰어가 배포돼 있는지 클라이언트가 확인용
 app.get('/api/viewer/status', (req, res) => {
     const missing = Object.keys(VIEWER_ASSETS).filter(n => !fs.existsSync(path.join(VIEWER_DIR, n)));
