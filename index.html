@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
     <meta charset="UTF-8">
-    <meta name="rc-release" content="2026-12-24.2">
+    <meta name="rc-release" content="2026-12-24.3">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
     <meta name="color-scheme" content="light only">
     <meta name="supported-color-schemes" content="light">
@@ -6103,6 +6103,51 @@
             return { status, enable, backupAll, backupAllRoots, autoMirror, list, restoreAll, restoreOne, del, uploadOne, walk:_walk, excludes, sharedWithMe, sharedUrl, sharedRemove, sharedSaveToFolder };
         })();
 
+        // 🧷 파일카드 이어 쓰기: 같은 화면을 다시 그릴 때 화면을 비우지 않는다.
+        //   내용이 같으면 손대지 않고, 바뀌었으면 이미 뜬 썸네일·선택·스크롤을 새 카드로 옮긴다. 다른 화면에 다녀와도 보던 자리로 돌아온다.
+        window._rcKeep=(function(){
+            const CARD='._pt-file,._sr-file,.rc-clview', pics=new Map(), tops=new Map();
+            const key=el=>(el.getAttribute('data-rootid')||'')+'|'+(el.getAttribute('data-rpath')||'');
+            const sig=el=>key(el)+'|'+(el.getAttribute('data-size')||'')+'|'+(el.getAttribute('data-mtime')||'');
+            const box=el=>el.querySelector('._pt-thumb,.rc-clthumb'), pic=el=>{ const b=box(el); return b&&b.querySelector(':scope>img'); };
+            const picked=el=>{ const c=el.querySelector('._pt-chk,._sr-chk,.rc-cl-chk'); return !!(c&&c.textContent==='✓'); };
+            const note=el=>{ const im=pic(el); if(im && /^data:/.test(im.src) && im.src.length<200000){ const k=sig(el); pics.delete(k); pics.set(k,im.src); if(pics.size>500) pics.delete(pics.keys().next().value); } return im; };
+            let down=false, at=0;
+            document.addEventListener('pointerdown',()=>{ down=true; at=Date.now(); },true); ['pointerup','pointercancel','dragend'].forEach(n=>document.addEventListener(n,()=>{ down=false; },true));
+            document.addEventListener('scroll',e=>{ const g=e.target; if(g && g.id==='_sf-grid' && g.__view) tops.set(g.__view,g.scrollTop); },true);
+            const busy=()=>down||window.__sfDragFileRef||window.__rcDragFile||Date.now()-at<350;   // 누르고 있거나 끄는 중, 두 번 누르기 사이
+            function put(grid, html, view){
+                const same=grid.__view===view, top=same?grid.scrollTop:(tops.get(view)||0), old=new Map(), rail=same&&grid.querySelector(':scope>#_sp-rail'); grid.__was=new Set();
+                grid.querySelectorAll(CARD).forEach(el=>{ const im=note(el); if(same){ if(im) old.set(sig(el),im); if(picked(el)) grid.__was.add(key(el)); } });
+                grid.innerHTML=html; grid.__view=view; grid.__html=html; grid.style.overflowAnchor='none'; if(rail) grid.appendChild(rail); else grid.style.paddingRight='';
+                const cards=grid.querySelectorAll(CARD); cards.forEach(el=>{ const b=box(el); if(!b||pic(el)) return; const k=sig(el); let im=old.get(k); old.delete(k);
+                    if(!im && pics.has(k)){ im=new Image(); im.decoding='sync'; im.style.cssText='position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000;z-index:1;'; im.src=pics.get(k); }
+                    if(im){ b.prepend(im); const ic=b.querySelector('._pt-ic,.rc-clic'); if(ic) ic.style.display='none'; } });
+                grid.scrollTop=top;
+            }
+            return {
+                // 지금 부를 화면의 이름. 이어 쓰지 않는 화면(폴더 안·상점)은 빈 글자
+                view:(path,connected)=>window.__sfStoreView?'':window.__sfPatientFilter?'pt:'+window.__sfPatientFilter:window.__sfCloudView?'cl':window.__sfDeepQuery?'q:'+window.__sfDeepQuery:(!path.length&&connected)?'my':'',
+                turn:(grid)=>grid.__turn=(grid.__turn||0)+1,
+                raw:(grid,html,view)=>{ put(grid,html,view); grid.__wired=false; },
+                // 돌려주는 값이 true면 새 카드가 들어갔으니 이어서 이벤트를 연결한다. false면 그대로 두면 된다
+                paint:async function(grid, html, view, turn){
+                    for(const t=Date.now(); grid.__view===view && busy() && Date.now()-t<15000;) await new Promise(r=>setTimeout(r,120));
+                    if(grid.__turn!==turn || !grid.isConnected) return false;
+                    if(grid.__view===view && grid.__html===html){ if(!grid.__wired){ grid.__wired=true; return true; } if(grid.__pics) grid.__pics(); return false; }
+                    put(grid,html,view); grid.__wired=true; grid.__pics=null; return true;
+                },
+                // 바뀌기 전에 골라 둔 카드를 다시 고른다
+                pick:(grid,on)=>{ const w=grid.__was; grid.__was=null; if(w&&w.size) grid.querySelectorAll(CARD).forEach(el=>{ if(w.has(key(el))&&!picked(el)) on(el); }); },
+                // 아직 그림이 없는 카드만 채운다(이미 도는 중이면 겹쳐 돌지 않는다)
+                pics:(grid,run)=>{ let on=false; grid.__pics=async()=>{ if(on) return; on=true; try{ await run(); }catch(_){} on=false; grid.querySelectorAll(CARD).forEach(note); }; grid.__pics(); },
+                // 카드를 직접 고친 뒤에는 다음 그리기에서 반드시 비교해 맞춘다
+                touch:()=>{ const g=document.querySelector('#_sf-grid'); if(g) g.__html=null; },
+                // 화면 틀을 다시 만들기 직전: 그림을 기억하고 검색 칸의 커서를 되돌려 준다
+                leave:(ov)=>{ const g=ov.querySelector('#_sf-grid'); if(g) g.querySelectorAll(CARD).forEach(note); const a=document.activeElement; if(!a||a.id!=='_sf-global-q'||!ov.contains(a)) return ()=>{}; const p=a.selectionStart; return ()=>{ const n=ov.querySelector('#_sf-global-q'); if(n){ n.focus(); try{ n.setSelectionRange(p,p); }catch(_){} } }; }
+            };
+        })();
+
         // ☁️🔁 자동 클라우드 동기화 — 연결된 '모든' 폴더를 무료 100MB 내 자동 백업, 초과 시 결제 안내. 기본 ON(서버 auto_sync_enabled).
         //   트리거: 로그인/패널 준비 8초 후 1회 + 5분 주기 + 주 폴더에 드롭 직후 + 창 포커스(최소 90초 간격). 변경분(size 다름)만 업로드.
         (function(){
@@ -7328,14 +7373,14 @@
         window._sfBuildPathCtl = async function(box, ov){
             if(!box) return; const fmt=window._sfCapFmt;
             const folderSvg='<svg width="22" height="22" viewBox="0 0 24 24"><rect x="2" y="3.5" width="20" height="13" rx="1.6" fill="#3b82c4"/><rect x="3.4" y="4.9" width="17.2" height="9.3" rx="0.6" fill="#cfe8ff"/><path d="M8.5 20.2h7M12 16.5v3.7" stroke="#64748b" stroke-width="1.7" stroke-linecap="round"/></svg>';
-            box.innerHTML=''
+            if(!box.querySelector('#_sf-capbar')) box.innerHTML=''
                 +'<button id="_sf-folderbtn" title="내 PC 폴더 — 연결 목록·주 폴더 지정·폴더 추가" aria-label="내 PC 폴더" style="flex:none;display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;border:1px solid #cbd5e1;border-radius:9px;background:#fff;cursor:pointer;">'+folderSvg+'</button>'
-                +'<div id="_sf-capbar" style="flex:1;min-width:90px;max-width:300px;"><div style="height:8px;border-radius:999px;background:rgba(120,170,220,.16);overflow:hidden;"></div><div style="font-size:11px;color:#9aa2ac;margin-top:3px;white-space:nowrap;">용량 계산 중…</div></div>'
+                +'<div id="_sf-capbar" style="flex:1;min-width:90px;max-width:300px;"><div style="height:8px;border-radius:999px;background:rgba(120,170,220,.16);overflow:hidden;"></div><div style="font-size:11px;color:#9aa2ac;margin-top:3px;white-space:nowrap;">용량 계산 중…</div></div>'.replace(/^(<div[^>]*>).*$/,(a,b)=>window.__sfCapHtml?b+window.__sfCapHtml+'</div>':a)
                 +'<button id="_sf-capbtn" style="flex:none;display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;border:none;border-radius:9px;cursor:pointer;"></button>'
                 +'<span id="_sf-capshort" style="flex:none;display:inline-flex;flex-direction:column;align-items:flex-end;justify-content:center;line-height:1.25;white-space:nowrap;"></span>';
             const fb=box.querySelector('#_sf-folderbtn'); if(fb) fb.onclick=(e)=>{ e.stopPropagation(); try{ window._sbFolderDropdown&&window._sbFolderDropdown(fb); }catch(_){} };
             let cap; try{ cap=await window._sfComputeCap(); }catch(_){ cap=null; } cap=cap||{local:0,used:0,quota:104857600};
-            const cb=(ov||document).querySelector('#_sf-capbar'); if(!cb) return; cb.innerHTML=window._sfCapBarHTML(cap);
+            const cb=(ov||document).querySelector('#_sf-capbar'); if(!cb) return; { const h=window._sfCapBarHTML(cap); window.__sfCapHtml=h; if(cb.__h!==h){ cb.__h=h; cb.innerHTML=h; } }
             // 🖱 용량 바 클릭 → 클라우드 저장소 관리창(파일 목록·크기·삭제·용량) — '가득 참'이 아니어도 항상 열람/정리 가능하게.
             try{ cb.style.cursor='pointer'; cb.title='클라우드 저장 파일 관리 — 목록·크기·삭제(로컬에 없는 항목 정리)'; cb.onclick=()=>{ try{ if(window._openCloudFileManager) window._openCloudFileManager(function(){ try{ window.__sfCloudStatus=null; if(window._sfRefreshCapBar) window._sfRefreshCapBar(); }catch(_){} }); else if(window.openMirrorPanel) window.openMirrorPanel(); }catch(_){} }; }catch(_){}
             const local=Number(cap.local)||0, used=Number(cap.used)||0, quota=Number(cap.quota)||0;
@@ -8180,7 +8225,6 @@
 
             async function render(){
                 window.__sfPath=path;
-                window.__sfMergedActive=false;   // 🖥 매 렌더마다 병합뷰 플래그 리셋(썸네일 로더 중단용)
                 // 🔎 탐색기식: 폴더가 바뀌면 검색/경로검색 자동 초기화(한 번 검색 후 안 풀리던 문제 해결)
                 try{ const _pk=path.join('/'); if(window.__sfPrevPathKey!==_pk){ flt.q=''; window.__sfDeepQuery=null; window.__sfPrevPathKey=_pk; } }catch(_){}
                 const selected=new Set();
@@ -8342,7 +8386,10 @@
                     cats.forEach(c=>{ if(_open.size && !_open.has(c.id)) return; const lbl=String(c.label||'').replace(/^[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}️]+\s*/u,''); h+=chip(c.id, lbl); });
                     h+='</div>'; return h;
                 })();
-                ov.innerHTML=head+rootsRow+(window.__sfStoreView?storeFilter:filter)+toolbar+crumbRow+mobileCloudBar+grid;
+                const _view=window._rcKeep.view(path,connected), _shell=head+rootsRow+(window.__sfStoreView?storeFilter:filter)+toolbar+crumbRow+mobileCloudBar, _sig=_view+'\n'+roots.map(r=>r.id+'|'+r.name).join('\n')+'\n'+_shell, _g0=ov.querySelector('#_sf-grid');
+                if(_view && _g0 && _g0.__view===_view && ov.__sig===_sig){ _showView(true); return; }
+                const _typing=window._rcKeep.leave(ov); ov.__sig=_sig;
+                ov.innerHTML=_shell+(_view?'<div id="_sf-grid" style="flex:1;overflow:auto;padding:12px 18px 40px;"></div>':grid); _typing();
                 ov.querySelectorAll('._sf-storecat').forEach(el=>el.addEventListener('click',()=>{ window.__sfStoreCat=el.getAttribute('data-cat'); render(); }));
                 { const mb=ov.querySelector('#_sf-mcloud'); if(mb) mb.addEventListener('click',()=>{ window.__sfCloudView=!window.__sfCloudView; render(); }); }
                 // ✕ 파일검색 닫기(모바일 바) — 즉시 패널 종료
@@ -8662,14 +8709,18 @@
                 }catch(_){}
                 try{ window._sbUpdateStorageSel&&window._sbUpdateStorageSel(); }catch(_){}
                 // 🏪 내 상점(상점 카드) / ☁️ 클라우드 / 🔎 경로검색 / 🧑‍⚕️ 이름 필터 / 기본=폴더 목록
+                _showView(false);
+                function _showView(again){
+                if(again){ try{ window._sbUpdateStorageSel&&window._sbUpdateStorageSel(); if(_view==='my') window._sfRenderCompCtl(ov); else if(_view==='cl') window._sfRenderCloudCtl(ov); }catch(_){} }
                 window.__sfMergedActive=false;   // 전체취합 외 모든 뷰 진입 전 리셋(러버밴드 선택계 오판 방지) — _sfRenderMergedLocal이 다시 true로
-                window.__sfActOverride=null;      // 선택바 액션(삭제/이름변경/공유) 기본=폴더(selected). 전체취합뷰가 _mSel 기준으로 다시 설정.
+                if(!again) window.__sfActOverride=null;      // 선택바 액션(삭제/이름변경/공유) 기본=폴더(selected). 전체취합뷰가 _mSel 기준으로 다시 설정.
                 if(window.__sfStoreView){ window.__sfCloudView=false; window.__sfPatientFilter=null; window.__sfDeepQuery=null; try{ _sfRenderStoreCards(ov); }catch(_){} }
                 else if(window.__sfPatientFilter){ try{ _sbHighlightPatient(); _sfRenderPatientGrid(ov, window.__sfPatientFilter); }catch(_){} }   /* 🧑‍⚕️ 환자 클릭 = 내 PC·클라우드 구분 없이 해당 환자의 모든 데이터 표시(클라우드 전용 정책 폐기) */
                 else if(window.__sfCloudView){ window.__sfDeepQuery=null; try{ _sbHighlightPatient(); }catch(_){}; try{ _sfRenderCloudList(ov); }catch(_){} }
                 else if(window.__sfDeepQuery){ try{ _sbHighlightPatient(); _sfRenderDeepSearch(ov, window.__sfDeepQuery); }catch(_){} }
                 else if(path.length===0 && connected){ try{ _sbHighlightPatient(); }catch(_){} try{ _sfRenderMergedLocal(ov); }catch(_){} }
                 else { window.__sfMergedActive=false; try{ _sbHighlightPatient(); }catch(_){} }
+                }
             }
             // 🏪 내 상점 — 파일검색 셸 안에서 상점 카드(쇼케이스)를 그리드로 표시. 카드 클릭 시 기존 상점 화면(enterBrandStore)으로.
             async function _sfRenderStoreCards(ov){
@@ -8928,29 +8979,29 @@
             // 🔎 탐색기식 검색 결과 — 현재 경로 하위를 파일명·DICOM 헤더로 검색해 카드로 표시(열기 가능).
             async function _sfRenderDeepSearch(ov, q){
                 const grid=ov.querySelector('#_sf-grid'); if(!grid) return; const ESC=(typeof _sfEsc==='function')?_sfEsc:(s=>String(s==null?'':s)); const zoom=(flt.zoom||150);
-                grid.innerHTML='<div style="margin:4px 2px 12px;font-weight:800;font-size:15px;color:#0f2f52;">\''+ESC(q)+'\' 검색 중…</div>';
+                const _v='q:'+q, _turn=window._rcKeep.turn(grid); if(grid.__view!==_v) grid.innerHTML='<div style="margin:4px 2px 12px;font-weight:800;font-size:15px;color:#0f2f52;">\''+ESC(q)+'\' 검색 중…</div>';
                 let res=[]; try{ if(window.RCFolder && window.RCFolder.searchInPath) res=await window.RCFolder.searchInPath(q, path); }catch(_){}
                 if(window.__sfDeepQuery!==q) return;
                 const clearBtn='<button id="_sr-clear" style="flex:none;padding:6px 12px;border:1px solid #cbd5e1;background:#fff;color:#0f172a;border-radius:9px;font-weight:800;font-size:12px;cursor:pointer;">지우기</button>';
                 const head='<div style="display:flex;align-items:center;gap:8px;margin:4px 2px 12px;flex-wrap:wrap;"><div style="font-weight:800;font-size:15px;color:#0f2f52;">\''+ESC(q)+'\' <span style="color:#94a3b8;font-weight:600;">('+res.length+'건)</span></div>'+clearBtn+'</div>';
                 const wire=()=>{ const cb=grid.querySelector('#_sr-clear'); if(cb) cb.onclick=()=>{ window.__sfDeepQuery=null; flt.q=''; if(window.__sfRender) window.__sfRender(); }; };
-                if(!res.length){ grid.innerHTML=head+'<div style="padding:40px;text-align:center;color:#94a3b8;line-height:1.8;">\''+ESC(q)+'\'(와)과 일치하는 파일이 없습니다.<br><span style="font-size:12px;">파일명·폴더명·DICOM(환자명·검사·시리즈·모달리티)로 검색합니다.</span></div>'; wire(); return; }
+                if(!res.length){ if(!await window._rcKeep.paint(grid,head+'<div style="padding:40px;text-align:center;color:#94a3b8;line-height:1.8;">\''+ESC(q)+'\'(와)과 일치하는 파일이 없습니다.<br><span style="font-size:12px;">파일명·폴더명·DICOM(환자명·검사·시리즈·모달리티)로 검색합니다.</span></div>',_v,_turn)) return; wire(); return; }
                 const card=(r)=>{ const nm=r.fname||''; const folder=(r.path&&r.path.length)?r.path.join('/'):''; const rpath=(folder?folder+'/':'')+nm; const tile=(typeof _sfFileTile==='function')?_sfFileTile(nm):''; const metaLine=r.meta?[r.meta.patient&&('환자 '+r.meta.patient),r.meta.modality].filter(Boolean).join(' · '):'';
                     return '<div class="_sr-file" data-rootid="'+ESC(r.rootId)+'" data-rpath="'+ESC(rpath)+'" title="'+ESC(nm)+'" style="position:relative;overflow:hidden;background:#fff;border:1px solid #d4dde8;border-radius:14px;cursor:pointer;display:flex;flex-direction:column;box-shadow:0 1px 2px rgba(16,34,54,.05),0 5px 16px rgba(16,34,54,.08);">'
                         +'<div class="_pt-thumb" style="position:relative;width:100%;padding-top:100%;background:#eef4f8;"><div class="_pt-ic" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;">'+tile+'</div>'+((r.meta&&r.meta.modality)?('<span style="position:absolute;top:6px;left:7px;font-size:9px;font-weight:800;color:#0e7490;background:#ecfeff;border:1px solid #a5f3fc;border-radius:5px;padding:1px 6px;z-index:2;">'+ESC(r.meta.modality)+'</span>'):'')+'</div>'
                         +'<div style="padding:7px 9px;font-size:11.5px;font-weight:600;color:#374151;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;">'+ESC(nm)+'</div>'
                         +'<div style="padding:0 9px 7px;font-size:10px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;">'+(metaLine?ESC(metaLine):(folder?ESC(folder):' '))+'</div>'
                         +'</div>'; };
-                grid.innerHTML=head+'<div class="_sf-secgrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax('+zoom+'px,1fr));gap:12px;">'+res.map(card).join('')+'</div>';
+                if(!await window._rcKeep.paint(grid,head+'<div class="_sf-secgrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax('+zoom+'px,1fr));gap:12px;">'+res.map(card).join('')+'</div>',_v,_turn)) return;
                 wire();
                 grid.querySelectorAll('._sr-file').forEach(el=>{ _sfWireFileCardAttach(el); el.addEventListener('click',()=>{ const rp=el.getAttribute('data-rpath'); if(window.__sfFormAttachActive && window.__sfFormAttachActive()){ window._sfAttachDescs([{rootId:el.getAttribute('data-rootid'), rpath:rp}]); return; } _sfOpenPmsFile({ rootId:el.getAttribute('data-rootid'), rpath:rp, fname:String(rp).split('/').pop() }); }); });
-                (async()=>{ const R2=window.RCFolder; if(!R2||!R2.getFileAtRoot||!R2.getThumb) return; try{ if(R2.csReady) await R2.csReady(); }catch(_){}
+                window._rcKeep.pics(grid,async()=>{ const R2=window.RCFolder; if(!R2||!R2.getFileAtRoot||!R2.getThumb) return; try{ if(R2.csReady) await R2.csReady(); }catch(_){}
                     const cards=[].slice.call(grid.querySelectorAll('._sr-file')); let i=0; const CONC=3;
                     async function w(){ while(i<cards.length){ if(window.__sfDeepQuery!==q) return; const el=cards[i++]; const box=el.querySelector('._pt-thumb'); if(!box||box.querySelector('img')) continue; const rootId=el.getAttribute('data-rootid'); const parts=String(el.getAttribute('data-rpath')||'').split('/'); const fn=parts.pop();
                         try{ const _t0=R2.savedThumb?await R2.savedThumb(fn):''; if(_t0){ const ic=box.querySelector('._pt-ic'); if(ic) ic.style.display='none'; box.insertAdjacentHTML('afterbegin','<img src="'+_t0+'" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000;z-index:1;">'); continue; } let f=await R2.getFileAtRoot(rootId, parts, fn); if(!f){ try{ f=await R2.getFileAt(parts, fn); }catch(_){} } if(!f) continue; let t=await R2.getThumb(f, f.type||'', fn); if(!t && /\.dcm$/i.test(fn) && R2.dicomImage){ try{ t=await R2.dicomImage(f, 300); }catch(_){} } if(t){ const ic=box.querySelector('._pt-ic'); if(ic) ic.style.display='none'; box.insertAdjacentHTML('afterbegin','<img src="'+t+'" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000;z-index:1;">'); } }catch(_){}
                     } }
                     const ws=[]; for(let k=0;k<CONC;k++) ws.push(w()); await Promise.all(ws);
-                })();
+                });
             }
             // 🧑‍⚕️ 환자 필터 뷰 — 같은 파일 목록 UI(날짜별 카드 그리드)로 '그 환자의 데이터만' 표시. 선택 해제는 로컬/클라우드 저장소 클릭.
             // 📌 ========== Save 포인트(멀티뷰어 저장/캡처 시점) ========== (환자뷰 우측 목록)
@@ -9035,15 +9086,19 @@
             };
             function _rcSafeThumb(t){ t=String(t||''); return (t.length<400000 && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+\/=]+$/.test(t))?t:''; }
             // 방금 저장한 파일카드를 보이는 곳으로 옮기고 테두리로 잠깐 알린다
-            function _rcFlashCard(fn){ const ov=window.__sfOv||document; const el=[].slice.call(ov.querySelectorAll('[data-rpath],[data-fname]')).find(x=>x.offsetParent && (x.getAttribute('data-fname')===fn || x.getAttribute('data-rpath')===fn)); if(!el) return; try{ el.scrollIntoView({block:'nearest'}); }catch(_){} const o=el.style.boxShadow; el.style.boxShadow='0 0 0 3px #c4e000'; setTimeout(()=>{ el.style.boxShadow=o; }, 3500); }
-            async function _sfRenderPatientGrid(ov, key){
+            function _rcFlashCard(fn){ const ov=window.__sfOv||document; const el=[].slice.call(ov.querySelectorAll('[data-rpath],[data-fname]')).find(x=>x.offsetParent && (x.getAttribute('data-fname')===fn || x.getAttribute('data-rpath')===fn)); if(!el) return; if(el.__glow) clearTimeout(el.__glow); else el.__sh=el.style.boxShadow; el.style.boxShadow='0 0 0 3px #c4e000'; el.__glow=setTimeout(()=>{ el.style.boxShadow=el.__sh; el.__glow=0; }, 3500); }
+            async function _sfRenderPatientGrid(ov, key, mem){
                 const grid=ov.querySelector('#_sf-grid'); if(!grid) return;
                 const ESC=(typeof _sfEsc==='function')?_sfEsc:(s=>String(s==null?'':s));
                 const zoom=(flt.zoom||150);
-                grid.innerHTML='<div style="padding:40px;text-align:center;color:#64748b;font-size:14px;">환자 데이터 불러오는 중…</div>';
-                let d={card:null,files:[]}; try{ d=await (await fetch(API_URL+'/api/pms/patients/'+encodeURIComponent(key)+'/files')).json(); }catch(_){}
+                const _v='pt:'+key, _mk=((typeof currentUser!=='undefined'&&currentUser&&currentUser.name)||'')+'|'+key, _mems=window.__sfPtMem=window.__sfPtMem||new Map();
+                // 처음 여는 환자만 '불러오는 중'. 본 적이 있으면 그때 목록을 먼저 보이고 뒤에서 새로 확인한다
+                if(!mem && grid.__view!==_v){ if(_mems.has(_mk)) await _sfRenderPatientGrid(ov,key,_mems.get(_mk)); else grid.innerHTML='<div style="padding:40px;text-align:center;color:#64748b;font-size:14px;">환자 데이터 불러오는 중…</div>'; }
+                const _turn=window._rcKeep.turn(grid);
+                let d=mem||{card:null,files:[]}; if(!mem) try{ d=await (await fetch(API_URL+'/api/pms/patients/'+encodeURIComponent(key)+'/files')).json(); }catch(_){ if(grid.__view===_v) return; }   // 연결이 잠깐 끊겨도 보던 카드는 둔다
                 if(window.__sfPatientFilter!==key) return;   // 그 사이 선택이 바뀌면 무시
                 const c=d.card||{}; let files=d.files||[]; const meta=_ptSexAge(c.dob,c.sex);
+                if(!mem){
                 // 🧹 [중요] 실제로 접근 가능한 파일만 표시 — 내 컴퓨터(현재 연결된 로컬 루트) 또는 클라우드에 있는 파일만.
                 //   연결 안 된(삭제/미연결) 루트의 '유령' 인덱스는 숨김 → getFileAtRoot 실패로 드래그/다운로드/메뉴가 반쪽이던 문제 해결.
                 try{
@@ -9055,7 +9110,7 @@
                     try{ const now=Date.now(); const cc=window.__sfCloudListCache;
                         if(cc&&(now-cc.t)<30000){ _crp=cc.rp; _cbn=cc.bn; }
                         else { let items=null; try{ items=(window.RCMirror&&window.RCMirror.list)?await window.RCMirror.list():((await (await fetch(API_URL+'/api/mirror/list')).json()).items||[]); }catch(_){ items=null; }
-                            if(items){ _crp=new Set(items.map(it=>String(it.rpath))); _cbn=new Set(items.map(it=>String(it.rpath).split('/').pop())); window.__sfCloudListCache={t:now,rp:_crp,bn:_cbn}; } }
+                            if(items){ _crp=new Set(items.map(it=>String(it.rpath))); _cbn=new Set(items.map(it=>String(it.rpath).split('/').pop())); window.__sfCloudListCache={t:now,rp:_crp,bn:_cbn,at:now,data:items}; } }
                     }catch(_){}
                     if(window.__sfPatientFilter!==key) return;
                     // 접근 가능 = 현재 연결된 내 컴퓨터 로컬 폴더 or 클라우드. 그 외(유령)는 숨김. 클라우드로 판정되면 f.cloud=true(링크 첨부 경로).
@@ -9069,11 +9124,13 @@
                         files=[..._seen.values()];
                     }catch(_){}
                 }catch(_){}
+                _mems.set(_mk,{card:c,files:files}); if(_mems.size>30) _mems.delete(_mems.keys().next().value);
+                }
                 try{ window.__sfCurPatientCard=c; }catch(_){}
                 // 🧹 메인 페이지 상단의 환자 헤더(선택됨/수정/삭제/안내) 제거 — 수정·삭제는 좌측 환자버튼의 연필 → 팝업에서
                 const head='';
                 const _wireHead=()=>{};
-                if(!files.length){ grid.innerHTML=head+'<div style="padding:30px;text-align:center;color:#94a3b8;line-height:1.7;">접근 가능한 영상이 없습니다.<br><span style="font-size:12px;">현재 연결된 <b>내 컴퓨터</b> 폴더 또는 <b>클라우드</b>에 있는 파일만 표시돼요.<br>파일을 좌측 환자로 드래그하거나, 파일 우클릭 ▸ 환자에 연결로 추가하세요.</span></div>'; _wireHead(); return; }
+                if(!files.length){ if(!await window._rcKeep.paint(grid,head+'<div style="padding:30px;text-align:center;color:#94a3b8;line-height:1.7;">접근 가능한 영상이 없습니다.<br><span style="font-size:12px;">현재 연결된 <b>내 컴퓨터</b> 폴더 또는 <b>클라우드</b>에 있는 파일만 표시돼요.<br>파일을 좌측 환자로 드래그하거나, 파일 우클릭 ▸ 환자에 연결로 추가하세요.</span></div>',_v,_turn)) return; _wireHead(); return; }
                 // 🏷 [디자인 통일] 모달리티 칩 분류(All/CT/Pano/IOX/IOS/Face/Others)
                 const _ptMod=(f)=>{ const m=String(f.modality||'').toLowerCase(); const nm=String(f.fname||'').toLowerCase();
                     if(/\.(ply|stl|obj|glb|gltf)$/.test(nm)||m.indexOf('ios')>=0||m.indexOf('scan')>=0) return '3D';
@@ -9139,7 +9196,7 @@
                         +'<div class="_pt-grid" style="'+secStyle+'">'+cardsHtml+'</div>'
                     +'</div>';
                 }).join('');
-                grid.innerHTML=chipbar+secs;
+                if(!await window._rcKeep.paint(grid,chipbar+secs,_v,_turn)) return;
                 window._segDecorate(grid);   // 🧠 CT 카드에 Segment 버튼/진행률/STL 썸네일
                 // 🏷 칩 필터(클라이언트) — 선택 모달리티만 표시, 빈 섹션 숨김
                 const _applyChip=()=>{ const cur=window.__ptChip||'All';
@@ -9165,7 +9222,7 @@
                 };
                 const _toggle=(el,f,on)=>{ const k=f.rootId+'|'+f.rpath; if(on===undefined) on=!_ptSel.has(k); if(on){ const parts=String(f.rpath||'').split('/'); const fn=parts.pop(); _ptSel.set(k,{rootId:f.rootId,parts,fn,rpath:f.rpath,cloud:f.cloud,mime:f.mime,size:f.size,series:f.series}); } else { _ptSel.delete(k); } el.style.outline=on?'3px solid #0b2b4b':''; el.style.outlineOffset='-3px'; const cb=el.querySelector('._pt-chk'); if(cb){ cb.style.background=on?'#0f2f52':'rgba(255,255,255,.92)'; cb.textContent=on?'✓':''; } _updBar(); };
                 // 🧰 환자그리드 선택바 액션 — 선택계가 _ptSel이므로 폴더용 _sf-act 대신 이 오버라이드가 실행됨(내 컴퓨터와 동일 메뉴). patient:true → 원본 없는 더미카드도 목록에서 제거.
-                const _ptDone=()=>{ _ptSel.clear(); try{ _sfRenderPatientGrid(ov, key); }catch(_){} try{ if(window._sbLoadPatients) window._sbLoadPatients(); }catch(_){} };
+                const _ptDone=()=>{ try{ ov.querySelector('#_sf-selclear').onclick(); }catch(_){ _ptSel.clear(); } try{ _sfRenderPatientGrid(ov, key); }catch(_){} try{ if(window._sbLoadPatients) window._sbLoadPatients(); }catch(_){} };
                 const _pesc=(s)=>{ try{ return (window.CSS&&CSS.escape)?CSS.escape(String(s)):String(s).replace(/["\\]/g,'\\$&'); }catch(_){ return String(s); } };
                 window.__sfActOverride={
                     preview: async()=>{ const v=[..._ptSel.values()]; if(!v.length){ showToast('미리볼 파일을 선택하세요.'); return; } window._sfOpenPmsFile(v[0]); },
@@ -9187,6 +9244,7 @@
                 });
                 if(_paBtn) _paBtn.onclick=()=>_attachNow([..._ptSel.values()]);
                 { const sc=ov.querySelector('#_sf-selclear'); if(sc) sc.onclick=()=>{ _ptSel.clear(); grid.querySelectorAll('._pt-file').forEach(el=>{ el.style.outline=''; const c=el.querySelector('._pt-chk'); if(c){ c.style.background='rgba(17,24,39,.3)'; c.textContent=''; } }); _updBar(); }; }
+                window._rcKeep.pick(grid,el=>_toggle(el,_byEl(el),true));
                 _updBar();
                 // 🖱 환자 파일 카드 드래그 → 의뢰서(우측 패널) 첨부 드롭존으로 끌어 놓기
                 grid.querySelectorAll('._pt-file').forEach(el=>{ el.setAttribute('draggable','true');
@@ -9203,19 +9261,19 @@
                 grid.querySelectorAll('._pt-menu').forEach(el=>el.addEventListener('click',(e)=>{ e.stopPropagation(); _ptMenu(el); }));
                 // 🔎 환자뷰 필터는 상단 모달리티 칩(_applyChip)으로 일원화 — 일반 유형/기간 필터는 적용하지 않음(충돌 방지)
                 // 🖼 썸네일 지연 로드 — 로컬 폴더(루트별)에서 원본을 읽어 DICOM/이미지/3D 미리보기 생성(활성 루트 불변)
-                (async()=>{ const R2=window.RCFolder; if(!R2||!R2.getFileAtRoot||!R2.getThumb) return; try{ if(R2.csReady) await R2.csReady(); }catch(_){}   // DICOM 디코더 선로딩(첫 썸네일 레이스 방지)
+                window._rcKeep.pics(grid,async()=>{ const R2=window.RCFolder; if(!R2||!R2.getFileAtRoot||!R2.getThumb) return; try{ if(R2.csReady) await R2.csReady(); }catch(_){}   // DICOM 디코더 선로딩(첫 썸네일 레이스 방지)
                     const cards=[].slice.call(grid.querySelectorAll('._pt-file')); let i=0; const CONC=3;
                     async function w(){ while(i<cards.length){ if(window.__sfPatientFilter!==key) return; const el=cards[i++]; const box=el.querySelector('._pt-thumb'); if(!box||box.querySelector('img')) continue; const rootId=el.getAttribute('data-rootid'); const isCloud=el.getAttribute('data-cloud')==='1'; const rpathFull=String(el.getAttribute('data-rpath')||''); const parts=rpathFull.split('/'); const fn=parts.pop();
                         try{ const _t0=R2.savedThumb?await R2.savedThumb(fn):''; if(_t0){ const ic=box.querySelector('._pt-ic'); if(ic) ic.style.display='none'; box.insertAdjacentHTML('afterbegin','<img src="'+_t0+'" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000;z-index:1;">'); continue; } let f=await R2.getFileAtRoot(rootId, parts, fn); if(!f){ try{ f=await R2.getFileAt(parts, fn); }catch(_){} } if(!f && isCloud && window._sfCloudThumbFile){ try{ f=await window._sfCloudThumbFile(rootId, rpathFull, fn); }catch(_){} } if(!f) continue; let t=await R2.getThumb(f, f.type||'', fn); if(!t && /\.dcm$/i.test(fn) && R2.dicomImage){ try{ t=await R2.dicomImage(f, 300); }catch(_){} } if(t){ const ic=box.querySelector('._pt-ic'); if(ic) ic.style.display='none'; box.insertAdjacentHTML('afterbegin','<img src="'+t+'" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000;z-index:1;">'); } }catch(_){}
                     } }
                     const ws=[]; for(let k=0;k<CONC;k++) ws.push(w()); await Promise.all(ws);
-                })();
+                });
                 try{ _spRenderRail(ov, key); }catch(_){}   // 📌 환자뷰 우측 Save 포인트 레일
             }
             async function _sfRenderCloudList(ov){
                 window.__sfCloudReload=()=>{ try{ _sfRenderCloudList(ov); }catch(_){} };
                 const grid=ov.querySelector('#_sf-grid'); if(!grid) return;
-                grid.innerHTML='<div style="padding:40px;text-align:center;color:#64748b;font-size:14px;">클라우드 저장소 불러오는 중…</div>';
+                const _turn=window._rcKeep.turn(grid); if(grid.__view!=='cl') grid.innerHTML='<div style="padding:40px;text-align:center;color:#64748b;font-size:14px;">클라우드 저장소 불러오는 중…</div>';
                 let items=[]; try{ items=await window.RCMirror.list(); }catch(_){}
                 // ☁️🤝 받은 공유(2주 열람권) — 내 클라우드 저장소에 함께 표시
                 // 🚫 [정책변경] 공유받은 파일은 '대화방'에만 표시 — 클라우드 뷰 목록에는 넣지 않는다(공유받음 카드 제거).
@@ -9245,7 +9303,7 @@
                 // 🧑‍⚕️ 환자 필터 중이면 상단에 환자 칩 + '전체 클라우드' 복귀(×)
                 const head = window.__sfPatientFilter ? ('<div style="display:flex;align-items:center;gap:8px;margin:4px 2px 10px;flex-wrap:wrap;"><span style="display:inline-flex;align-items:center;gap:7px;padding:6px 12px;border-radius:999px;background:#e8f0fe;color:#1e3a8a;font-size:13px;font-weight:800;border:1px solid #c7d7f5;">'+ESC(_ptName||'환자')+' · 클라우드 영상<button id="_cl-ptclear" title="전체 클라우드 보기" style="margin-left:4px;border:none;background:transparent;color:#1e3a8a;cursor:pointer;font-size:15px;line-height:1;">✕</button></span></div>') : '';
                 const wireHead=()=>{ const c=grid.querySelector('#_cl-ptclear'); if(c) c.onclick=()=>{ try{ window.__sfPatientFilter=null; window.__selectedPatient=null; window.__selectedPatientKey=null; if(window.__sfRender) window.__sfRender(); }catch(_){} }; };
-                if(!items.length){ grid.innerHTML=head+'<div style="padding:40px 20px;text-align:center;color:#94a3b8;font-size:14px;line-height:1.7;">'+(window.__sfPatientFilter?('이 환자의 <b>클라우드 동기화된 영상</b>이 없습니다.<br><span style="font-size:12px;">드라이브 좌측 ☁ 동기화 아이콘으로 먼저 폴더를 클라우드에 올려주세요.</span>'):'클라우드 저장소에 데이터가 없습니다.<br><span style="font-size:12px;">드라이브 좌측 <b>동기화 아이콘</b>을 누르면 연결된 모든 폴더가 클라우드로 올라갑니다(무료 100MB).</span>')+'</div>'; wireHead(); _sfSharedBanner(grid); return; }
+                if(!items.length){ if(!await window._rcKeep.paint(grid,head+'<div style="padding:40px 20px;text-align:center;color:#94a3b8;font-size:14px;line-height:1.7;">'+(window.__sfPatientFilter?('이 환자의 <b>클라우드 동기화된 영상</b>이 없습니다.<br><span style="font-size:12px;">드라이브 좌측 ☁ 동기화 아이콘으로 먼저 폴더를 클라우드에 올려주세요.</span>'):'클라우드 저장소에 데이터가 없습니다.<br><span style="font-size:12px;">드라이브 좌측 <b>동기화 아이콘</b>을 누르면 연결된 모든 폴더가 클라우드로 올라갑니다(무료 100MB).</span>')+'</div>','cl',_turn)) return; wireHead(); _sfSharedBanner(grid); return; }
                 // 📅 날짜별 그룹(mtime 내림차순) — PC 파일검색과 동일한 섹션 구조.
                 const _tsLabel=(ts)=>{ const d=new Date(Number(ts)||0); if(!ts||isNaN(d.getTime())) return '날짜 미상'; const n=new Date(); const sd=(a,b)=>a.getFullYear()===b.getFullYear()&&a.getMonth()===b.getMonth()&&a.getDate()===b.getDate(); const y=new Date(n); y.setDate(n.getDate()-1); if(sd(d,n)) return '오늘'; if(sd(d,y)) return '어제'; return d.getFullYear()+'.'+String(d.getMonth()+1).padStart(2,'0')+'.'+String(d.getDate()).padStart(2,'0'); };
                 const _key=(ts)=>{ const d=new Date(Number(ts)||0); if(!ts||isNaN(d.getTime())) return '0000-00-00'; return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); };
@@ -9284,7 +9342,7 @@
                         +'</div>'; };
                 const secStyle='display:grid;grid-template-columns:repeat(auto-fill,minmax('+zoom+'px,1fr));gap:12px;';
                 const secs=groups.map(g=>g.items.map(card).join('')).join('');   // 📅 날짜 헤더 제거 — 카드만(날짜순 유지)
-                grid.innerHTML=head+'<div class="_sf-secgrid" style="'+secStyle+'">'+secs+'</div>';
+                if(!await window._rcKeep.paint(grid,head+'<div class="_sf-secgrid" style="'+secStyle+'">'+secs+'</div>','cl',_turn)) return;
                 wireHead();
                 // ☁️ 클라우드 카드 = 내 컴퓨터 카드와 동일 UX: 체크박스 다중선택 + 드래그 + 클릭(폼열림시 첨부=14일 링크)
                 const _clSel=new Map();
@@ -9300,6 +9358,7 @@
                     el.addEventListener('dragend',()=>{ setTimeout(()=>{ window.__sfDragFileRef=null; },60); });
                     const chk=el.querySelector('.rc-cl-chk');
                     const _toggleSel=()=>{ const on=!_clSel.has(rp); if(on) _clSel.set(rp,_desc()); else _clSel.delete(rp); if(chk){ chk.style.background=on?'#0f2f52':'rgba(17,24,39,.3)'; chk.textContent=on?'✓':''; } el.style.outline=on?'3px solid #0b2b4b':''; el.style.outlineOffset='-3px'; _clBar(); };
+                    el.__pick=_toggleSel;
                     if(chk){ chk.addEventListener('click',(e)=>{ e.stopPropagation(); _toggleSel(); }); }
                     // 👆 단일클릭 = 선택(미리보기 안 함) · 🖱 더블클릭 = 미리보기 · 폼 열림 시엔 클릭=첨부
                     el.addEventListener('click',(e)=>{ if(e.target.closest('.rc-clmenu')||e.target.closest('.rc-cl-chk')) return; if(window.__sfFormAttachActive && window.__sfFormAttachActive()){ window._sfAttachDescs([_desc()]); return; } _toggleSel(); });
@@ -9307,8 +9366,9 @@
                 });
                 { const pa=ov.querySelector('#_sf-pickattach'); if(pa) pa.onclick=()=>{ if(!_clSel.size){ showToast('첨부할 파일을 선택하세요.'); return; } window._sfAttachDescs([..._clSel.values()]); }; }
                 { const sc=ov.querySelector('#_sf-selclear'); if(sc) sc.onclick=()=>{ _clSel.clear(); grid.querySelectorAll('.rc-clview').forEach(el=>{ el.style.outline=''; const c=el.querySelector('.rc-cl-chk'); if(c){ c.style.background='rgba(17,24,39,.3)'; c.textContent=''; } }); _clBar(); }; }
+                window._rcKeep.pick(grid,el=>el.__pick&&el.__pick()); _clBar();
                 // 🧰 클라우드 뷰 선택바 액션 — 클라우드 파일(미러) 기준. 삭제=미러 삭제, 공유=받는계정 열람권, 이름변경=미지원.
-                const _clDone=()=>{ _clSel.clear(); try{ if(window.__sfCloudReload) window.__sfCloudReload(); }catch(_){} };
+                const _clDone=()=>{ try{ ov.querySelector('#_sf-selclear').onclick(); }catch(_){ _clSel.clear(); } try{ if(window.__sfCloudReload) window.__sfCloudReload(); }catch(_){} };
                 window.__sfActOverride={
                     preview: async()=>{ const v=[..._clSel.values()]; if(!v.length){ showToast('미리볼 파일을 선택하세요.'); return; } _sfOpenCloudFile(v[0].rpath); },
                     share: async()=>{ const v=[..._clSel.values()]; if(!v.length){ showToast('공유할 파일을 선택하세요.'); return; } openShareRecipientPicker(null, v); },
@@ -9320,7 +9380,7 @@
                 _sfSharedBanner(grid);
                 // 🖼 썸네일: 로컬 폴더가 연결된 기기(앱/오너 PC)는 로컬 원본으로 실제 미리보기 생성(이미지·영상·DICOM 등),
                 //         로컬에 없는 파일(타기기 업로드분)·미연결 기기는 이미지에 한해 프리사인 URL로 로드.
-                (async()=>{
+                window._rcKeep.pics(grid,async()=>{
                     const R=window.RCFolder; const localMap={};
                     // 모든 연결 루트를 미리 walk해 둔 _localAll 재사용(활성 루트만 보던 버그 수정) — PLY/DICOM 썸네일도 로컬 원본으로 생성
                     _localAll.forEach(f=>{ localMap[f.rpath]={pathArr:f.pathArr, fname:f.fname, mime:f.mime, rootId:f.rootId}; });
@@ -9334,7 +9394,7 @@
                             if(d&&d.url){ const im=new Image(); im.onload=()=>{ if(ic) ic.style.display='none'; box.insertAdjacentHTML('afterbegin','<img src="'+d.url+'" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;">'); }; im.src=d.url; } }catch(_){} }
                     } }
                     const ws=[]; for(let k=0;k<CONC;k++) ws.push(w()); await Promise.all(ws);
-                })();
+                });
             }
             // 🖥 내 컴퓨터(병합) — 등록된 '모든' 폴더의 파일을 한 그리드에 취합(폴더 구분 없음). '사용중' 개념 없음.
             //   상단에 폴더별 연결됨/연결불가 상태만 표시. 단일클릭=선택, 더블클릭=미리보기, ⋯=미리보기/다운로드/첨부.
@@ -9367,6 +9427,7 @@
                 try{
                     window.__sfPtMap=null; window.__sfPtMapAt=0; window.__sfPtMapPromise=null;   // 역인덱스 캐시 무효화(연결 즉시 반영)
                     const _pm=await _sfPatientFileMap(); if(!_pm) return;
+                    window._rcKeep.touch();
                     (refs||[]).forEach(f=>{
                         let rootId=String(f.rootId||''); const rpath=String(f.rpath||''); if(!rpath) return;
                         if(!rootId && f.cloud && rpath.indexOf('/')>0) rootId=rpath.split('/')[0];
@@ -9417,9 +9478,9 @@
                 const bar='';
                 // ⚡ 즉시 렌더: 직전 렌더 HTML 캐시(같은 폴더집합·3분)가 있으면 '즉시' 그려 재진입 대기 0 → 아래에서 조용히 갱신(깜빡임 없음).
                 const _rkeyNow=(roots||[]).filter(r=>r&&r.connected).map(r=>String(r.id)).sort().join(',');
-                const _htmlC=window.__sfRenderHtmlCache;
-                let _cachePaintedHtml='';
-                if(_htmlC && _htmlC.key===_rkeyNow && (Date.now()-_htmlC.at)<180000){ grid.innerHTML=_htmlC.html; _cachePaintedHtml=_htmlC.html; window._segDecorate(grid); }
+                const _turn=window._rcKeep.turn(grid), _htmlC=window.__sfRenderHtmlCache;
+                if(grid.__view==='my'){ /* 보던 카드를 그대로 두고 뒤에서 새로 확인한다 */ }
+                else if(_htmlC && _htmlC.key===_rkeyNow && (Date.now()-_htmlC.at)<1800000){ window._rcKeep.raw(grid,_htmlC.html,'my'); window._segDecorate(grid); }
                 else { const _sfWalkFresh=(function(){ try{ var c=window.__sfWalkCache; return !!(c && (Date.now()-c.at)<180000); }catch(_){ return false; } })(); if(!_sfWalkFresh) grid.innerHTML=bar+'<div style="padding:40px 20px;text-align:center;color:#9aa2ac;font-size:13px;display:flex;flex-direction:column;align-items:center;gap:12px;"><svg width="30" height="30" viewBox="0 0 50 50"><circle cx="25" cy="25" r="20" fill="none" stroke="#23262d" stroke-width="5"/><circle cx="25" cy="25" r="20" fill="none" stroke="#c4e000" stroke-width="5" stroke-linecap="round" stroke-dasharray="80 160"><animateTransform attributeName="transform" type="rotate" from="0 25 25" to="360 25 25" dur="0.85s" repeatCount="indefinite"/></circle></svg><div>모든 폴더에서 파일을 불러오는 중…</div></div>'; }
                 const _reconnect=async(rid)=>{ try{ if(R.setActiveRoot) await R.setActiveRoot(rid); const ok=R.ensureAccess?await R.ensureAccess():false; if(ok){ showToast('✅ 연결됨'); _sfRenderMergedLocal(ov); } else showToast('연결 권한이 거부되었습니다. 폴더를 다시 선택해 주세요.'); }catch(_){ showToast('재연결 실패'); } };
                 const wireBar=()=>{ grid.querySelectorAll('._ml-folder').forEach(el=>{ const rid=el.getAttribute('data-rootid'); const conn=el.getAttribute('data-conn')==='1';
@@ -9453,7 +9514,7 @@
                     const _lbn=new Set(all.map(it=>String(it.fname||'').toLowerCase()));
                     (cl||[]).forEach(c=>{ const rp=String(c.rpath||''); if(!rp) return; const bn=rp.split('/').pop()||''; const low=bn.toLowerCase(); if(!bn||_lbn.has(low)) return; const seg=rp.split('/'); all.push({ rootId:seg.length>1?seg[0]:'', rootName:'클라우드', pathArr:seg.slice(1,-1), fname:bn, mime:'', size:Number(c.size)||0, mtime:Number(c.mtime)||0, cloud:true, local:false, cloudRpath:rp }); _lbn.add(low); });
                 }catch(_){}
-                if(!all.length){ grid.innerHTML=bar+'<div style="padding:40px 20px;text-align:center;color:#94a3b8;font-size:14px;line-height:1.7;">'+(connRoots.length?'조건에 맞는 파일이 없습니다.':'연결된 폴더가 없습니다. 위 폴더의 <b>[재연결]</b>을 누르거나 폴더를 추가하세요.')+'</div>'; wireBar(); return; }
+                if(!all.length){ if(await window._rcKeep.paint(grid,bar+'<div style="padding:40px 20px;text-align:center;color:#94a3b8;font-size:14px;line-height:1.7;">'+(connRoots.length?'조건에 맞는 파일이 없습니다.':'연결된 폴더가 없습니다. 위 폴더의 <b>[재연결]</b>을 누르거나 폴더를 추가하세요.')+'</div>','my',_turn)) wireBar(); return; }
                 all.sort((a,b)=> flt.sort==='name' ? String(a.fname).localeCompare(String(b.fname)) : flt.sort==='old' ? (Number(a.mtime)||0)-(Number(b.mtime)||0) : (Number(b.mtime)||0)-(Number(a.mtime)||0));
                 // 날짜별 그룹(최신순 기본)
                 const _tsLabel=(ts)=>{ const d=new Date(Number(ts)||0); if(!ts||isNaN(d.getTime())) return '날짜 미상'; const n=new Date(); const sd=(a,b)=>a.getFullYear()===b.getFullYear()&&a.getMonth()===b.getMonth()&&a.getDate()===b.getDate(); const y=new Date(n); y.setDate(n.getDate()-1); if(sd(d,n)) return '오늘'; if(sd(d,y)) return '어제'; return d.getFullYear()+'.'+String(d.getMonth()+1).padStart(2,'0')+'.'+String(d.getDate()).padStart(2,'0'); };
@@ -9529,9 +9590,9 @@
                 const body=chipbar+secs;
                 const _finalHtml=bar+(all.length>=3000*Math.max(1,connRoots.length)?'<div style="font-size:12px;color:#94a3b8;margin:0 2px 8px;">일부 항목이 생략되었습니다.</div>':'')+body;
                 // ⚡ 캐시로 이미 '동일한' DOM을 즉시 그렸으면 재주입 생략 → 이중 리플로우(페이지 전환마다 버벅임) 제거. 내용이 바뀐 경우에만 교체.
-                if(!(_cachePaintedHtml && _cachePaintedHtml===_finalHtml)){ grid.innerHTML=_finalHtml; }
-                window._segDecorate(grid);   // 🧠 CT 카드에 Segment 버튼/진행률/STL 썸네일
                 try{ window.__sfRenderHtmlCache={ key:_wkey, at:Date.now(), html:_finalHtml }; }catch(_){}   // ⚡ 다음 재진입 즉시표시용 캐시
+                if(!await window._rcKeep.paint(grid,_finalHtml,'my',_turn)) return;
+                window._segDecorate(grid);   // 🧠 CT 카드에 Segment 버튼/진행률/STL 썸네일
                 wireBar();
                 // 🏷 [디자인 통일: 환자뷰와 동일] 일반 유형/기간 필터줄은 숨기고 모달리티 칩으로 일원화
                 try{ const _fr=ov.querySelector('#_sf-filterrow'); if(_fr) _fr.style.display='none'; }catch(_){}
@@ -9572,11 +9633,11 @@
                 const _mDownload=async(el)=>{ const o=_mParts(el); try{ const f=await R.getFileAtRoot(o.rid, o.parts, o.fn); if(!f){ showToast('파일을 읽지 못했습니다.'); return; } const u=URL.createObjectURL(f); const a=document.createElement('a'); a.href=u; a.download=o.fn; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>{ try{ URL.revokeObjectURL(u); }catch(_){} },60000); showToast('💾 다운로드됨: '+o.fn); }catch(_){ showToast('다운로드 실패'); } };
                 const _mBar=()=>{ const sb=ov.querySelector('#_sf-selbar'); const cn=ov.querySelector('#_sf-cnt'); if(sb) sb.style.display=_mSel.size?'flex':'none'; if(cn) cn.textContent=_mSel.size+'개 선택'; };
                 const _mToggle=(el)=>{ const k=el.getAttribute('data-rootid')+'|'+el.getAttribute('data-rpath'); const on=!_mSel.has(k); const chk=el.querySelector('._sr-chk'); if(on) _mSel.set(k,_mDesc(el)); else _mSel.delete(k); if(chk){ chk.style.background=on?'#0f2f52':'rgba(17,24,39,.3)'; chk.textContent=on?'✓':''; } el.style.outline=on?'3px solid #0b2b4b':''; el.style.outlineOffset='-3px'; try{ ov.__mlSelKeys=ov.__mlSelKeys||new Set(); if(on) ov.__mlSelKeys.add(k); else ov.__mlSelKeys.delete(k); }catch(_){} _mBar(); };
-                const _mRerender=()=>{ _mSel.clear(); try{ ov.__mlSelKeys=new Set(); }catch(_){} try{ _sfRenderMergedLocal(ov); }catch(_){} try{ if(window._sbLoadPatients) window._sbLoadPatients(); }catch(_){} };
+                const _mRerender=()=>{ try{ ov.__mlSelHook.clear(); }catch(_){ _mSel.clear(); } try{ _sfRenderMergedLocal(ov); }catch(_){} try{ if(window._sbLoadPatients) window._sbLoadPatients(); }catch(_){} };
                 // 🗑 삭제 후 '제자리 갱신'(전체 재렌더 없이 — 화면/스크롤 유지): 전용 파일은 카드 제거, 동기화 파일은 클라우드 전용(다운로드 뱃지)으로 전환(로컬만 지워진 1단계)
                 const _mCardByKey=(k)=>{ try{ const i=k.indexOf('|'); const rid=k.slice(0,i), rp=k.slice(i+1); const esc=(s)=>((window.CSS&&CSS.escape)?CSS.escape(String(s)):String(s).replace(/["\\]/g,'\\$&')); return grid.querySelector('._sr-file[data-rootid="'+esc(rid)+'"][data-rpath="'+esc(rp)+'"]'); }catch(_){ return null; } };
                 const _mSelCards=()=>[..._mSel.keys()].map(_mCardByKey).filter(Boolean);
-                function _mAfterDelete(cards){
+                function _mAfterDelete(cards){ window._rcKeep.touch();
                     (cards||[]).forEach(function(el){ if(!el||!el.parentNode) return;
                         if(el.querySelector('._sr-dlcloud')||el.querySelector('._sr-upcloud')){ el.remove(); return; }   // 클라우드 전용/로컬 전용 → 카드 제거
                         try{ const rid=el.getAttribute('data-rootid')||'', rp=el.getAttribute('data-rpath')||'';   // 동기화 → 로컬만 삭제됨 → 클라우드 전용으로 전환
@@ -9613,13 +9674,13 @@
                 // 🔎 [디자인 통일] 렌더 직후 모달리티 칩 상태를 제자리 반영(일반 유형/기간 필터 대신 — 환자뷰와 동일)
                 try{ _mlApplyChip(); }catch(_){}
                 // 🖼 썸네일 지연 로드(루트별 getFileAtRoot → getThumb/dicomImage)
-                (async()=>{ if(!R||!R.getFileAtRoot||!R.getThumb) return; try{ if(R.csReady) await R.csReady(); }catch(_){}
+                window._rcKeep.pics(grid,async()=>{ if(!R||!R.getFileAtRoot||!R.getThumb) return; try{ if(R.csReady) await R.csReady(); }catch(_){}
                     const cards=[].slice.call(grid.querySelectorAll('._sr-file')); let i=0; const CONC=3;
                     async function w(){ while(i<cards.length){ if(!window.__sfMergedActive) return; const el=cards[i++]; const box=el.querySelector('._pt-thumb'); if(!box||box.querySelector('img')) continue; const rid=el.getAttribute('data-rootid'); const parts=String(el.getAttribute('data-rpath')||'').split('/'); const fn=parts.pop();
                         try{ const _t0=R.savedThumb?await R.savedThumb(fn):''; if(_t0){ const ic=box.querySelector('._pt-ic'); if(ic) ic.style.display='none'; box.insertAdjacentHTML('afterbegin','<img src="'+_t0+'" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000;z-index:1;">'); continue; } const f=await R.getFileAtRoot(rid, parts, fn); if(!f) continue; let t=await R.getThumb(f, f.type||'', fn); if(!t && /\.dcm$/i.test(fn) && R.dicomImage){ try{ t=await R.dicomImage(f,300); }catch(_){} } if(t){ const ic=box.querySelector('._pt-ic'); if(ic) ic.style.display='none'; box.insertAdjacentHTML('afterbegin','<img src="'+t+'" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000;z-index:1;">'); } }catch(_){}
                     } }
                     const ws=[]; for(let k=0;k<CONC;k++) ws.push(w()); await Promise.all(ws);
-                })();
+                });
             }
             function _sfCloudIcon(nm){ const l=String(nm||'').toLowerCase(); if(/\.(png|jpe?g|gif|webp|bmp|svg)$/.test(l)) return '🖼️'; if(/\.(mp4|mov|webm|avi|mkv)$/.test(l)) return '🎞️'; if(/\.(pdf)$/.test(l)) return '📕'; if(/\.(ply|stl|obj|glb|gltf)$/.test(l)) return '🧊'; if(/\.(dcm|dicom)$/.test(l)) return '🩻'; if(/\.(docx?|xlsx?|pptx?|hwp|txt|csv)$/.test(l)) return '📄'; return '📁'; }
             // 🎨 확장자 배지(이모지 대신) — 플랫폼 글리프 편차 없이 깔끔하게. 카테고리별 색상 + 확장자 라벨.
@@ -21584,6 +21645,7 @@ pdfjsScript,
             { k:['교정','치아교정','교정 시뮬레이션','치열','가지런','투명교정','발치 교정','발치','치아 배열','덧니','앞니 넣기','돌출입','연조직','입술 변화','얼굴 변화'], a:'😁 교정 시뮬레이션: 3D Viewer에서 치아 Segment를 마친 뒤 [진단 ▸ 교정]의 [치아 이동] 탭에서 써요.\n\n• 가지런하게: [이상 배열 만들기]를 누르면 턱의 곡선과 치아 폭을 재서 치아를 가지런한 자리로 옮겨 보여 줘요.\n• 앞니 안으로 넣기: 치식에서 뺄 작은어금니를 누르면 [안으로 넣기]로 바뀌어요. 넣을 거리와 어금니가 앞으로 와도 되는 거리를 정하고 [앞니 넣기 계산]을 누르세요.\n• 기울기: 실제 교정처럼 치아가 통째로 밀리지 않고 뿌리 쪽을 축으로 치관이 더 많이 움직여요. [뿌리 조절]을 올리면 뿌리도 함께 따라와요. 치아별 표에서 치관 끝·뿌리 끝 이동과 기울기를 볼 수 있어요.\n• 연조직 변화: 얼굴 스캔을 CT에 맞춰 두면 3차원 얼굴의 입술이 함께 들어가고(스캔이 없으면 CT에서 만든 피부로 보여 줘요), 세팔로를 먼저 해 두면 옆모습 그림에 이동 뒤 윤곽이 초록색으로 겹쳐요. 윗입술은 중절치·측절치·견치가 움직인 거리로 자리마다 따로 계산하고, 견치는 3 mm를 넘으면 입술이 거의 더 따라가지 않게 했어요. ± 숫자는 사람마다 다른 폭이에요. 따라가는 정도는 조절할 수 있어요.\n• 단계 막대나 [재생]으로 과정을 보고, [이동 전 보기]로 비교하세요. 창을 닫아도 결과는 남고 화면 오른쪽 위에서 끄거나 지울 수 있어요.\n• [확정]하면 그 자리로 바뀌고 Ctrl+Z로 되돌릴 수 있어요.\n\n윗입술 변화는 18~30세 여성 48명의 교정 전후를 잰 연구의 평균으로 어림한 예측이라 사람마다 달라요. 뼈가 함께 바뀌는 것은 계산하지 않으니 뿌리·잇몸·관절 상태는 치과의사가 꼭 확인해 주세요.' },
             { k:['크라운','크라운 디자인','보철','보철 디자인','교합기','가상 교합기','교합면','교합 조정','과로각','베넷각','지르코니아','임플란트 크라운','지대주','어버트먼트','발치 임플란트','가공치'], a:'👑 크라운 디자인: 3D Viewer에서 위아래 치아 Segment를 마친 뒤 [진단 ▸ 보철(크라운)]에서 써요.\n\n■ 발치 → 치아 이동 → 임플란트 → 크라운\n1) [진단 ▸ 교정]의 [치아 이동]에서 뽑을 치아를 누르세요. 한 번 누르면 뽑고 공간을 닫고, 한 번 더 누르면 뽑은 자리를 임플란트 심을 자리로 남겨요.\n2) 배열을 계산한 뒤 [임플란트와 크라운]을 누르면, 옮긴 배열에 맞춰 임플란트를 심고 그 축 위에 지대주와 크라운을 올려요. 크라운 창의 [빈 자리에 임플란트와 크라운 놓기]도 같은 기능이에요. 신경관 여유 등이 모자라 심지 못하는 자리는 크라운도 만들지 않고 이유를 알려 드려요.\n3) 이미 심어 둔 임플란트가 있으면 그 위에 올려요. 임플란트나 치아를 옮기면 크라운이 감춰지니 [지금 배열에 다시 만들기]를 누르세요.\n\n■ 모양과 교합\n• 반대쪽 치아가 있으면 좌우로 뒤집어 쓰고(CT에 맞춘 구강스캔이 있으면 스캔 치관을 본떠요. 어긋나 있으면 CT 치아를 쓰고 알려 드려요), 없으면 표준 치아를 이웃 치아 크기와 기울기에 맞춰 아치를 따라 놓아요.\n• 자연치에 씌우거나, 임플란트 없이 가공치로 만들 수도 있어요. 재료·색조·두께·높이·폭·돌리기도 바꿀 수 있어요.\n• 임플란트 연결은 나사 구멍이 좋은 자리로 나오면 나사, 아니면 시멘트로 정하고 직접 바꿀 수도 있어요.\n• 아래턱 과두를 기준으로 가상 교합기에 올려, 다물고 앞·옆으로 움직이며 대합치에 걸리는 교두를 둘레와 함께 완만하게 내려요. 고랑과 능선은 남아요. 빨간색은 다물 때 닿는 점, 파란색은 움직일 때 스치는 점이에요. 크라운 아래 끝(마진)은 맞춘 구강스캔의 잇몸선을 따라가요. 스캔이 없으면 편평하게 만들고 결과표에 적어 드려요. [턱 움직임 보기]를 누르면 CT의 아래턱과 맞춘 하악 구강스캔도 함께 움직여요. 과로각은 안이평면 기준이에요.\n• [STL]은 크라운을 CT와 같은 좌표로 저장해요. 지대주 STL은 [주문에 붙이기]를 누르면 함께 붙어요.\n\n지대주는 모양 참고용이라 제조사 연결부(육각 등)는 없어요. 입을 벌리고 찍은 CT는 다문 자세를 어림해서 맞춥니다. 구강스캔과 교합 채득으로 확인한 뒤 제작해 주세요.' },
             { k:['data','데이터 버튼','데이타 버튼','환자 데이터','환자 파일','구강스캔 불러오기','ios 불러오기','뷰어에 드롭','드래그'], a:'🗂️ 환자 데이터 불러오기: 3D Viewer 왼쪽 [DATA]를 누르면 지금 환자의 CT·스캔·사진이 저장된 곳과 상관없이 미리보기 그림으로 한꺼번에 나와요. 누르거나 화면으로 끌어 놓으면 열려요. 메인 화면의 파일카드를 뷰어로 끌어 놓아도 돼요. 파일을 찾지 못하면 그 이유를 화면에 알려 드려요.' },
+            { k:['파일카드 갱신','카드 새로고침','화면 초기화','스크롤','선택 풀림','깜빡임'], a:'🗂️ 파일카드는 저장·환자 연결·환자 다시 누르기를 해도 보던 자리와 골라 둔 카드가 그대로 이어집니다. 새 파일은 끌기나 누르기가 끝난 뒤 자연스럽게 들어옵니다. 다른 환자에 다녀와도 마지막에 보던 자리로 돌아옵니다.' },
             { k:['저장한 작업','저장 파일','작업 파일','akv','저장 다시 열기','저장하기','뷰어 저장','하얀 화면','흰 화면','이어서'], a:'💾 3D Viewer 작업 저장과 다시 열기\n\n[저장]을 누르면 CT·모델·맞춘 스캔·임플란트·크라운·교정·세팔로·측정·기록이 작업 파일(.akv) 하나에 담겨 주 폴더에 저장돼요. 메인 화면의 파일카드나 3D Viewer의 [DATA]에서 그 파일을 열면 저장할 때 그대로 이어서 쓸 수 있어요. 파일을 뷰어로 끌어 놓아도 돼요.\n\n• CT 원본이 줄지 않고 들어가므로 수백 MB가 될 수 있어요. 디스크 여유를 확인하세요.\n• 예전에 HTML로 저장한 파일도 3D Viewer에서 CT와 모델이 열려요. 임플란트·크라운·교정은 그때 담기지 않아 다시 만들어야 해요.\n• 저장하기 전의 실행 취소 이력은 담기지 않아요.' },
             { k:['교정 의뢰서','교정 주문','교정 장치','투명교정장치','유지장치','리테이너','하와이안','확장장치','간접부착','셋업 모델','스플린트','공간유지장치'], a:'🦷 교정 의뢰서: 의뢰서의 품목마다 [보철 | 교정]을 고를 수 있어요. [교정]을 누르고 장치 종류(투명교정장치, 유지장치, 확장장치, 브라켓 간접부착 트레이, 셋업 모델 등)를 고르면 단계 수·판 두께·부착물·뺄 치아처럼 그 장치에 필요한 칸만 나와요.\n\n• 상세 의뢰서의 금액은 수가 × 개수예요(치아 수를 곱하지 않아요). 투명교정 1단계 수가를 쓰면 단계 수가 개수로 들어가고, 직접 고칠 수 있어요.\n• 기공소가 교정 수가를 등록하지 않았으면 장치만 골라 보내세요. 금액은 기공소가 정해요.\n• 3D Viewer 교정 보고서의 [주문에 붙이기]는 단계 수와 뺄 치아를 이 칸에 채워 줘요.' },
             { k:['새 기능','업데이트 내용','바뀐 점','버전','앱 버전','최신 버전','새로고침','화면 업데이트','업데이트 날짜'], a:'🆕 새 기능과 버전 확인\n\n계정 아이콘을 누르면 왼쪽 메뉴에 나오는 [설정 ▸ 새 기능]에서 바뀐 내용과 화면 업데이트 날짜를 볼 수 있어요.\n\n• 대부분의 새 기능은 화면 업데이트로 들어와요. 앱을 다시 설치하지 않아도 되고 앱 버전 숫자도 그대로예요.\n• 앱을 켜 둔 동안 새 화면이 나오면 아래쪽에 안내가 떠요. 작성 중인 내용을 저장하고 [새로고침]을 누르세요.\n• 앱 프로그램이 바뀔 때만 버전 숫자가 올라가고, 그때는 앱이 업데이트를 따로 안내해요.' },
@@ -25302,6 +25364,7 @@ pdfjsScript,
     const ID=(document.querySelector('meta[name="rc-release"]')||{}).content||''; if(!ID) return;
     const REL=[
         { d:'2026-12-24', g:[
+            ['파일카드',['저장하거나 환자를 다시 눌러도 파일카드가 새로 그려지지 않고, 보던 자리와 골라 둔 카드가 그대로 이어집니다.']],
             ['3D Viewer · 불러오기와 비교',['[DATA]에 지금 환자의 자료만 미리보기 그림으로 한꺼번에 나옵니다.','파일카드를 뷰어로 끌어 놓으면 이미 연결된 구강스캔도 바로 열립니다.','비교할 때 3D·파노라마·액시얼·사지탈·코로날을 하나씩 크게 놓고 함께 움직입니다.']],
             ['3D Viewer · 임플란트와 크라운',['임플란트 배치·서지컬 가이드·보고서를 [진단 ▸ 보철(임플란트)] 한 창에 모았습니다.','크라운이 대합치에 걸리면 잘라 내지 않고 교두 모양을 살려 내립니다.','맞춘 구강스캔이 있으면 크라운을 스캔 치관 모양으로 본뜨고, 아래 끝을 잇몸선에 맞춥니다.','턱 움직임을 볼 때 CT의 아래턱과 하악 스캔도 함께 움직입니다.','세팔로 사진을 환자 데이터에서 바로 고를 수 있습니다.']],
             ['3D Viewer · 교정과 얼굴',['치아가 뿌리 쪽을 축으로 기울며 움직이고, [뿌리 조절]로 정도를 바꿉니다.','앞니를 옮기면 3차원 얼굴의 입술도 함께 바뀝니다.']],
