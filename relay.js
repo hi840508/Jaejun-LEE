@@ -1022,7 +1022,9 @@ function initTables() {
         db.run(`ALTER TABLE users ADD COLUMN tax_email TEXT`, () => {});      // 세금계산서 수신 이메일
         db.run(`ALTER TABLE users ADD COLUMN biz_doc TEXT`, () => {});        // 📷 사업자등록증 사본 이미지 URL (가입 시 업로드)
         // 💳 [KICC 서브몰] 가맹점별 MID — 관리자가 KICC 발급 MID를 입력하면 가입완료(결제 가능)
-        db.run(`CREATE TABLE IF NOT EXISTS merchant_apps (user TEXT PRIMARY KEY, status TEXT, data TEXT, note TEXT, consent_at TEXT, consent_ver TEXT, submitted_at TEXT, updated_at TEXT, history TEXT)`);   // 💳 카드결제(KICC) 신청
+        db.run(`PRAGMA secure_delete = ON`);   // 지운 값이 DB 파일에 남지 않게
+        db.run(`CREATE TABLE IF NOT EXISTS merchant_apps (user TEXT PRIMARY KEY, status TEXT, data TEXT, note TEXT, consent_at TEXT, consent_ver TEXT, submitted_at TEXT, updated_at TEXT, history TEXT, rrn_enc TEXT)`);   // 💳 카드결제(KICC) 신청
+        db.run(`ALTER TABLE merchant_apps ADD COLUMN rrn_enc TEXT`, () => {});   // 대표자 주민등록번호(암호문)
         db.run(`ALTER TABLE users ADD COLUMN mid TEXT`, () => {});            // KICC가 발급한 가맹점(서브몰) MID
         db.run(`ALTER TABLE users ADD COLUMN mid_issued_at TEXT`, () => {});  // MID 입력(가입완료) 시각
         db.run(`ALTER TABLE users ADD COLUMN review_mailed INTEGER DEFAULT 0`, () => {}); // 📧 KICC 심사 PDF 자동발송 완료 플래그(중복발송 방지)
@@ -2218,7 +2220,24 @@ function verifyAdminSecret(secret, cb) {
     getAdminPassword((pw) => cb(secret === pw));   // ⛔ 'mars' 레거시 백도어 제거(이 함수 자체도 현재 미사용 — 신원 기반 requireAdmin으로 대체)
 }
 
+// ===================== 🔐 암호화 보관(DB 백업·주민등록번호) =====================
+// 열쇠는 DB·저장소와 떨어진 master_key.json 하나. 잃어버리면 백업과 주민등록번호를 되살릴 수 없다.
+const MASTER_KEY_PATH = path.join(__dirname, 'master_key.json');
+let _masterKey = null;
+function _masterKeyBuf(){
+    if (_masterKey) return _masterKey;
+    if (!fs.existsSync(MASTER_KEY_PATH)) { fs.writeFileSync(MASTER_KEY_PATH, JSON.stringify({ created: new Date().toISOString(), key: crypto.randomBytes(32).toString('hex') }), { mode: 0o600, flag: 'wx' }); console.log('🔐 암호화 열쇠를 새로 만들었습니다 — 사본을 따로 보관하세요'); }
+    const k = Buffer.from(String(JSON.parse(fs.readFileSync(MASTER_KEY_PATH, 'utf8')).key || ''), 'hex'); if (k.length !== 32) throw new Error('master_key.json 형식 오류'); return _masterKey = k;
+}
+const _subKey = (label) => Buffer.from(crypto.hkdfSync('sha256', _masterKeyBuf(), 'alphak', label, 32));
+// 형식: 'AKE1' + iv(12) + tag(16) + 암호문 (AES-256-GCM)
+function _sealBuf(buf, label){ const iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', _subKey(label), iv), ct = Buffer.concat([c.update(buf), c.final()]); return Buffer.concat([Buffer.from('AKE1'), iv, c.getAuthTag(), ct]); }
+function _openBuf(b, label){ if (b.subarray(0, 4).toString() !== 'AKE1') throw new Error('암호화 형식이 아닙니다'); const d = crypto.createDecipheriv('aes-256-gcm', _subKey(label), b.subarray(4, 16)); d.setAuthTag(b.subarray(16, 32)); return Buffer.concat([d.update(b.subarray(32)), d.final()]); }
+const _sealText = (t, label) => _sealBuf(Buffer.from(String(t)), label).toString('base64');
+const _openText = (t, label) => _openBuf(Buffer.from(String(t), 'base64'), label).toString('utf8');
+
 // ===================== 💾 [항목1] DB 자동 백업 → R2(backup/) =====================
+// ⚠️ 이 버킷은 공개 주소가 있다. 백업은 반드시 암호화해서만 올린다(열쇠 = 서버의 master_key.json, git 제외).
 // earth_database_master.sqlite를 매일 1회(+부팅 2분 후) R2에 gzip 백업. R2 저장·egress 무료 → 비용 0.
 // VACUUM INTO로 일관성 있는 스냅샷 생성(라이브 DB 안전) → gzip → PutObject. 30일 초과 백업 자동 삭제.
 let _lastDbBackup = { at: 0, key: '', ok: false, err: '' };
@@ -2237,9 +2256,9 @@ function backupDatabaseToR2(cb) {
             if (err) { console.error('💾 DB백업 VACUUM 실패:', err.message); _lastDbBackup = { at: Date.now(), key: '', ok: false, err: err.message }; return cb(err); }
             try {
                 const raw = fs.readFileSync(tmp);
-                const gz = zlib.gzipSync(raw);
-                const key = `backup/earth_${ts}.sqlite.gz`;
-                _r2.client.send(new PutObjectCommand({ Bucket: _r2.bucket, Key: key, Body: gz, ContentType: 'application/gzip' }))
+                const gz = _sealBuf(zlib.gzipSync(raw), 'backup');   // 암호화 실패 시 아래 catch — 평문은 올리지 않는다
+                const key = `backup/earth_${ts}.sqlite.gz.enc`;
+                _r2.client.send(new PutObjectCommand({ Bucket: _r2.bucket, Key: key, Body: gz, ContentType: 'application/octet-stream', CacheControl: 'private, no-store' }))
                     .then(() => {
                         _lastDbBackup = { at: Date.now(), key, ok: true, err: '' };
                         console.log(`💾 DB 백업 완료 → R2 ${key} (압축 ${(gz.length / 1048576).toFixed(2)}MB / 원본 ${(raw.length / 1048576).toFixed(2)}MB)`);
@@ -2259,7 +2278,7 @@ function pruneOldDbBackups() {
     try {
         const { ListObjectsV2Command, DeleteObjectsCommand } = require('@aws-sdk/client-s3');
         const cutoff = Date.now() - DB_BACKUP_RETAIN_MS;
-        const rx = /^backup\/earth_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})\.sqlite\.gz$/;
+        const rx = /^backup\/earth_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})\.sqlite\.gz\.enc$/;
         let token, all = [];
         const run = () => _r2.client.send(new ListObjectsV2Command({ Bucket: _r2.bucket, Prefix: 'backup/', ContinuationToken: token }))
             .then(out => {
@@ -2286,7 +2305,7 @@ function bootBackupIfNeeded() {
         const d = new Date(); const pad = n => String(n).padStart(2, '0');
         const today = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`;
         _r2.client.send(new ListObjectsV2Command({ Bucket: _r2.bucket, Prefix: 'backup/earth_' + today }))
-            .then(out => { if (out.Contents && out.Contents.length) { console.log('💾 오늘자 DB백업 존재 — 부팅 백업 스킵'); pruneOldDbBackups(); } else backupDatabaseToR2(); })
+            .then(out => { if ((out.Contents || []).some(o => /\.enc$/.test(o.Key))) { console.log('💾 오늘자 DB백업 존재 — 부팅 백업 스킵'); pruneOldDbBackups(); } else backupDatabaseToR2(); })
             .catch(() => backupDatabaseToR2());
     } catch (e) { backupDatabaseToR2(); }
 }
@@ -2306,7 +2325,7 @@ app.get('/api/admin/db-backups', (req, res) => {
     if (!_r2) return res.json({ last: _lastDbBackup, items: [] });
     try {
         const { ListObjectsV2Command } = require('@aws-sdk/client-s3');
-        const rx = /^backup\/earth_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})\.sqlite\.gz$/;
+        const rx = /^backup\/earth_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})\.sqlite\.gz\.enc$/;
         let token, items = [];
         const run = () => _r2.client.send(new ListObjectsV2Command({ Bucket: _r2.bucket, Prefix: 'backup/', ContinuationToken: token }))
             .then(out => {
@@ -2325,13 +2344,11 @@ app.get('/api/admin/db-backup/download', (req, res) => {
     if (!requireAdmin(req, res)) return;
     if (!_r2) return res.status(400).json({ error: 'R2 미설정' });
     const key = String(req.query.key || '');
-    if (!/^backup\/earth_\d{8}_\d{6}\.sqlite\.gz$/.test(key)) return res.status(400).json({ error: '잘못된 키' });
-    try {
-        const { GetObjectCommand } = require('@aws-sdk/client-s3');
-        const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
-        getSignedUrl(_r2.client, new GetObjectCommand({ Bucket: _r2.bucket, Key: key }), { expiresIn: 600 })
-            .then(url => res.json({ url })).catch(e => res.status(500).json({ error: (e && e.message) || 'presign 실패' }));
-    } catch (e) { res.status(500).json({ error: (e && e.message) || 'download 오류' }); }
+    if (!/^backup\/earth_\d{8}_\d{6}\.sqlite\.gz\.enc$/.test(key)) return res.status(400).json({ error: '잘못된 키' });
+    const { GetObjectCommand } = require('@aws-sdk/client-s3');
+    _r2.client.send(new GetObjectCommand({ Bucket: _r2.bucket, Key: key })).then(o => o.Body.transformToByteArray()).then(b => {
+        const gz = _openBuf(Buffer.from(b), 'backup'); res.set({ 'Cache-Control': 'no-store', 'Content-Type': 'application/gzip' }); res.send(gz);   // 서버에서 풀어 관리자에게만 보낸다
+    }).catch(e => res.status(500).json({ error: '백업을 열지 못했습니다: ' + ((e && e.message) || '') }));
 });
 app.get('/api/admin/r2-usage', (req, res) => {
     if (!requireAdmin(req, res)) return;
@@ -2570,6 +2587,7 @@ app.post('/api/admin/approve-user', (req, res) => {
     db.run(`UPDATE users SET approval_status = ?, approval_note = ? WHERE name = ?`, [decision, note || '', name], function(err) {
         if(err) return res.status(500).json({ error: err.message });
         if(this.changes === 0) return res.status(404).json({ error: '회원을 찾을 수 없음' });
+        if(decision === 'rejected') _dropRrn(name);
         // ⛔ 가입 축하금(10,000원) 정책 폐지 — 승인 시에도 지급 없음. 모든 계정 잔액 0 시작.
         res.json({ success: true, decision });
     });
@@ -2728,6 +2746,7 @@ app.post('/api/admin/set-mid', (req, res) => {
     if(!name) return res.status(400).json({ error:'회원명 누락' });
     if(mid && !/^[A-Za-z0-9_\-]{3,40}$/.test(mid)) return res.status(400).json({ error:'MID 형식 오류(영문·숫자·_-, 3~40자).' });
     db.run(`UPDATE users SET mid=?, mid_issued_at=?, approval_status='approved' WHERE name=?`, [mid||null, mid?new Date().toISOString():null, name], function(err){
+        if(!err && mid && mid !== 'LEGACY') _dropRrn(name);   // 가맹 가입이 끝나면 주민등록번호를 지운다
         if(err) return res.status(500).json({ error: err.message });
         if(this.changes===0) return res.status(404).json({ error:'회원을 찾을 수 없음' });
         res.json({ success:true, name, mid: mid||'' });
@@ -2802,9 +2821,9 @@ setTimeout(_kiccMailSweep, 90 * 1000);
 setInterval(_kiccMailSweep, 5 * 60 * 1000);
 // ============================================================================================
 // 💳 [카드결제 신청] KICC 접수에 필요한 신청 정보 — users 와 따로 보관해 로그인·회원 조회 응답에 섞이지 않게 한다.
-//   주민등록번호는 받지 않는다(생년월일 6자리만). 서류는 PRIVATE_DOC_DIR 에 두고 본인·관리자만 연다.
+//   대표자 주민등록번호는 제출할 때만 받아 암호화해 두고(열쇠는 DB 밖), 화면에는 앞 6자리만 보인다. MID 발급·반려·탈퇴 때 지운다. 서류는 PRIVATE_DOC_DIR 에 두고 본인·관리자만 연다.
 // ============================================================================================
-const MERCHANT_CONSENT_VER = '2026-12-28';
+const MERCHANT_CONSENT_VER = '2026-12-28.2';
 const MERCHANT_FIELDS = ['kind','corp_no','capital','company','biz_no','open_date','branch_date','industry','item','ceo','ceo_birth','ceo_phone','agent_name','agent_phone','biz_phone','fax','email','zip','addr','addr_detail','url'];
 const MERCHANT_EDITABLE = ['draft','submitted','returned'];   // KICC 접수 뒤에는 가맹점이 고칠 수 없다
 function _bizNoOk(v){
@@ -2827,12 +2846,18 @@ function _kiccAddr(v){
 function _merchantClean(b){
     const o = {}; MERCHANT_FIELDS.forEach(k => { o[k] = String((b && b[k]) == null ? '' : b[k]).replace(/[\u0000-\u001f<>]/g, ' ').trim().slice(0, k === 'addr' || k === 'addr_detail' || k === 'url' ? 200 : 80); });
     ['corp_no','capital','biz_no','open_date','branch_date','ceo_birth','ceo_phone','agent_phone','biz_phone','fax','zip'].forEach(k => { o[k] = _digits(o[k]); });
-    if (o.ceo_birth.length > 6) { o.ceo_birth = ''; o._rrn = true; }   // 주민등록번호 전체가 들어오면 저장하지 않는다
+    if (o.ceo_birth.length > 6) o.ceo_birth = '';   // 생년월일 칸에는 6자리만
     if (o.kind !== 'corp' && o.kind !== 'personal') o.kind = '';
     if (o.kind !== 'corp') { o.corp_no = ''; o.capital = ''; }
     return o;
 }
-function _merchantCheck(o, docs){
+function _rrnOk(v){
+    if (!/^\d{6}[1-8]\d{6}$/.test(v)) return false; const y = '1256'.includes(v[6]) ? '19' : '20'; return _ymdOk(y + v.slice(0, 6)) && y + v.slice(0, 6) <= _yyyymmdd();
+}
+// 주민등록번호는 암호화된 연결(https)로만 받고 돌려준다
+function _rrnConnOk(req){ const p = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim(); if (p) return p === 'https'; return /^(::1|127\.|::ffff:127\.)/.test((req.socket && req.socket.remoteAddress) || ''); }
+function _dropRrn(name){ db.run(`UPDATE merchant_apps SET rrn_enc=NULL WHERE user=?`, [name]); }
+function _merchantCheck(o, docs, hasRrn){
     const e = {}, need = (k, m) => { if (!o[k]) e[k] = m; };
     need('kind', '개인사업자인지 법인인지 골라 주세요.'); need('company', '상호를 입력해 주세요.'); need('ceo', '대표자명을 입력해 주세요.');
     need('industry', '업종을 입력해 주세요.'); need('item', '실제로 판매하는 상품을 입력해 주세요.');
@@ -2840,7 +2865,7 @@ function _merchantCheck(o, docs){
     const today = _yyyymmdd();
     if (!_ymdOk(o.open_date) || o.open_date > today) e.open_date = '개업일을 8자리로 입력해 주세요. 예: 20150302';
     if (o.branch_date && !_ymdOk(o.branch_date)) e.branch_date = '날짜를 8자리로 입력해 주세요.';
-    if (!/^\d{6}$/.test(o.ceo_birth) || !(_ymdOk('19' + o.ceo_birth) || _ymdOk('20' + o.ceo_birth))) e.ceo_birth = '생년월일 6자리만 입력해 주세요. 예: 800315';
+    if (!hasRrn) e.ceo_rrn = '대표자 주민등록번호 13자리를 입력해 주세요.';
     if (o.kind === 'corp') { if (o.corp_no.length !== 13) e.corp_no = '법인등록번호 13자리를 입력해 주세요.'; if (!Number(o.capital)) e.capital = '자본금을 입력해 주세요.'; }
     if (!/^01\d{8,9}$/.test(o.ceo_phone)) e.ceo_phone = '전자계약 문자를 받을 휴대폰 번호를 입력해 주세요.';
     if (o.agent_phone && !/^01\d{8,9}$/.test(o.agent_phone)) e.agent_phone = '대리인 휴대폰 번호를 확인해 주세요.';
@@ -2881,7 +2906,7 @@ function _merchantView(u, a){
     const docs = { biz: !!_docLocalPath(u.biz_doc), lic: !!_docLocalPath(u.license_doc) }, status = a ? a.status : 'none', hasMid = !!u.mid && u.mid !== 'LEGACY';
     return { user:u.name, business_type:u.business_type, eligible: !!u.business_type && u.business_type !== 'individual', required: KICC_REG_TYPES.includes(u.business_type) && !u.mid,
         has_mid:hasMid, status, editable: !hasMid && (status === 'none' || MERCHANT_EDITABLE.includes(status)), data, docs, note: a ? (a.note || '') : '',
-        submitted_at: a ? a.submitted_at : null, consent_at: a ? a.consent_at : null, consent_ver: MERCHANT_CONSENT_VER, errors:_merchantCheck(data, docs), addr:_kiccAddr(data.addr) };
+        submitted_at: a ? a.submitted_at : null, consent_at: a ? a.consent_at : null, consent_ver: MERCHANT_CONSENT_VER, rrn_set: !!(a && a.rrn_enc), errors:_merchantCheck(data, docs, !!(a && a.rrn_enc)), addr:_kiccAddr(data.addr) };
 }
 app.get('/api/merchant/app', (req, res) => {
     const me = requireUser(req, res); if (!me) return; const who = String(req.query.user || me);
@@ -2895,17 +2920,22 @@ app.post('/api/merchant/app', (req, res) => {
         const v = _merchantView(u, a);
         if (!v.eligible) return res.status(400).json({ error: '사업자 회원만 신청할 수 있습니다.' });
         if (!v.editable) return res.status(409).json({ error: 'KICC에 접수된 뒤에는 고칠 수 없습니다. 관리자에게 문의해 주세요.' });
-        const o = _merchantClean(req.body && req.body.data), rrn = o._rrn; delete o._rrn;
-        const errors = _merchantCheck(o, v.docs); if (rrn) errors.ceo_birth = '주민등록번호는 받지 않습니다. 생년월일 6자리만 입력해 주세요.';
+        const o = _merchantClean(req.body && req.body.data), rrn = _digits(req.body && req.body.data && req.body.data.ceo_rrn);
+        o.ceo_birth = v.data.ceo_birth || '';
+        if (submit && rrn && !_rrnConnOk(req)) return res.status(400).json({ error: '안전한 주소(https)로 접속해 제출해 주세요.' });
+        const errors = _merchantCheck(o, v.docs, v.rrn_set || !!rrn); if (rrn && !_rrnOk(rrn)) errors.ceo_rrn = '주민등록번호 13자리를 다시 확인해 주세요.';
         const consent = !!(req.body && req.body.consent);
         if (submit && !consent) errors.consent = 'KICC와 카드사에 신청 정보를 제공하는 데 동의해 주세요.';
+        if (submit && !(req.body && req.body.consent_rrn)) errors.consent_rrn = '주민등록번호를 가맹 가입에 쓰는 데 동의해 주세요.';
+        let enc = null;   // 임시 저장에서는 주민등록번호를 남기지 않는다
+        if (submit && rrn && !Object.keys(errors).length) { try { enc = _sealText(rrn, 'rrn:' + me); o.ceo_birth = rrn.slice(0, 6); } catch (x) { console.error('주민등록번호 암호화 실패:', x.message); return res.status(500).json({ error: '안전하게 저장하지 못해 제출을 멈췄습니다. 관리자에게 문의해 주세요.' }); } }
         const ok = submit && !Object.keys(errors).length, now = new Date().toISOString();
         // 접수한 신청을 고치다 말면 다시 '작성 중'이 되어, 확인이 끝나지 않은 내용이 KICC로 나가지 않는다
         const status = ok ? 'submitted' : (a && a.status === 'returned' ? 'returned' : 'draft');
         const hist = a ? _parseJson(a.history, []) : []; if (!a || a.status !== status || ok) hist.push({ at: now, by: me, status });
-        db.run(`INSERT INTO merchant_apps (user,status,data,note,consent_at,consent_ver,submitted_at,updated_at,history) VALUES (?,?,?,?,?,?,?,?,?)
-                ON CONFLICT(user) DO UPDATE SET status=excluded.status, data=excluded.data, note=excluded.note, consent_at=excluded.consent_at, consent_ver=excluded.consent_ver, submitted_at=excluded.submitted_at, updated_at=excluded.updated_at, history=excluded.history`,
-            [me, status, JSON.stringify(o), ok ? '' : (a && a.note) || '', ok ? now : (a && a.consent_at) || null, ok ? MERCHANT_CONSENT_VER : (a && a.consent_ver) || null, ok ? now : (a && a.submitted_at) || null, now, JSON.stringify(hist.slice(-50))], (e2) => {
+        db.run(`INSERT INTO merchant_apps (user,status,data,note,consent_at,consent_ver,submitted_at,updated_at,history,rrn_enc) VALUES (?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(user) DO UPDATE SET status=excluded.status, data=excluded.data, note=excluded.note, consent_at=excluded.consent_at, consent_ver=excluded.consent_ver, submitted_at=excluded.submitted_at, updated_at=excluded.updated_at, history=excluded.history, rrn_enc=IFNULL(excluded.rrn_enc, merchant_apps.rrn_enc)`,
+            [me, status, JSON.stringify(o), ok ? '' : (a && a.note) || '', ok ? now : (a && a.consent_at) || null, ok ? MERCHANT_CONSENT_VER : (a && a.consent_ver) || null, ok ? now : (a && a.submitted_at) || null, now, JSON.stringify(hist.slice(-50)), enc], (e2) => {
             if (e2) return res.status(500).json({ error: e2.message });
             if (!ok) return res.status(submit ? 422 : 200).json({ success: !submit, status, errors, error: submit ? '빠졌거나 잘못된 항목이 있습니다.' : undefined });
             // 세금계산서용 사업자 정보는 비어 있던 칸만 채운다
@@ -2936,6 +2966,17 @@ app.get('/api/merchant/doc/:user/:kind', (req, res) => {
         const p = r && _docLocalPath(r.ref); if (e || !p) return res.status(404).json({ error: '서류가 없습니다.' });
         if (me !== who) console.log('📄 서류 열람', me, '→', who, req.params.kind);
         res.set({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Disposition': 'inline' }); res.type(path.extname(p)); res.send(fs.readFileSync(p));
+    });
+});
+// 관리자: KICC 접수에 쓸 주민등록번호 확인 — 볼 때마다 누가 언제 봤는지 남긴다
+app.post('/api/admin/merchant-rrn', (req, res) => {
+    const me = requireAdmin(req, res); if (!me) return; const name = String((req.body && req.body.name) || ''); res.set('Cache-Control', 'no-store');
+    if (!_rrnConnOk(req)) return res.status(400).json({ error: '안전한 주소(https)로 접속해 주세요.' });
+    db.get(`SELECT rrn_enc, history FROM merchant_apps WHERE user=?`, [name], (e, a) => {
+        if (e || !a || !a.rrn_enc) return res.status(404).json({ error: '저장된 주민등록번호가 없습니다.' });
+        let v; try { v = _openText(a.rrn_enc, 'rrn:' + name); } catch (_) { return res.status(500).json({ error: '주민등록번호를 풀지 못했습니다. 서버의 열쇠 파일을 확인해 주세요.' }); }
+        const h = _parseJson(a.history, []); h.push({ at: new Date().toISOString(), by: me, status: 'rrn_view' });
+        db.run(`UPDATE merchant_apps SET history=? WHERE user=?`, [JSON.stringify(h.slice(-50)), name], (e2) => { if (e2) return res.status(500).json({ error: '열람 기록을 남기지 못해 보여 드리지 않습니다.' }); console.log('🔐 주민등록번호 열람', me, '→', name); res.json({ rrn: v.slice(0, 6) + '-' + v.slice(6) }); });
     });
 });
 // 관리자: 보완 요청 — 가맹점이 이유를 보고 다시 제출한다
