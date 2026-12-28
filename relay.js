@@ -1023,7 +1023,8 @@ function initTables() {
         db.run(`ALTER TABLE users ADD COLUMN biz_doc TEXT`, () => {});        // 📷 사업자등록증 사본 이미지 URL (가입 시 업로드)
         // 💳 [KICC 서브몰] 가맹점별 MID — 관리자가 KICC 발급 MID를 입력하면 가입완료(결제 가능)
         db.run(`PRAGMA secure_delete = ON`);   // 지운 값이 DB 파일에 남지 않게
-        db.run(`CREATE TABLE IF NOT EXISTS merchant_apps (user TEXT PRIMARY KEY, status TEXT, data TEXT, note TEXT, consent_at TEXT, consent_ver TEXT, submitted_at TEXT, updated_at TEXT, history TEXT, rrn_enc TEXT, filed_at TEXT)`);
+        db.run(`CREATE TABLE IF NOT EXISTS merchant_apps (user TEXT PRIMARY KEY, status TEXT, data TEXT, note TEXT, consent_at TEXT, consent_ver TEXT, submitted_at TEXT, updated_at TEXT, history TEXT, rrn_enc TEXT, filed_at TEXT, kicc TEXT)`);
+        db.run(`ALTER TABLE merchant_apps ADD COLUMN kicc TEXT`, () => {});   // 접수 뒤 진행(JSON)
         db.run(`ALTER TABLE merchant_apps ADD COLUMN filed_at TEXT`, () => {});
         db.run(`CREATE TABLE IF NOT EXISTS kicc_batches (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, by TEXT, users TEXT, recipients TEXT, status TEXT, note TEXT)`);   // 💳 카드결제(KICC) 신청
         db.run(`ALTER TABLE merchant_apps ADD COLUMN rrn_enc TEXT`, () => {});   // 대표자 주민등록번호(암호문)
@@ -2801,7 +2802,7 @@ function _merchantView(u, a){
     const docs = { biz: !!_docLocalPath(u.biz_doc), lic: !!_docLocalPath(u.license_doc) }, status = a ? a.status : 'none', hasMid = !!u.mid && u.mid !== 'LEGACY';
     return { user:u.name, business_type:u.business_type, eligible: !!u.business_type && u.business_type !== 'individual', required: KICC_REG_TYPES.includes(u.business_type) && !u.mid,
         has_mid:hasMid, status, editable: !hasMid && (status === 'none' || MERCHANT_EDITABLE.includes(status)), data, docs, note: a ? (a.note || '') : '',
-        submitted_at: a ? a.submitted_at : null, consent_at: a ? a.consent_at : null, consent_ver: MERCHANT_CONSENT_VER, rrn_set: !!(a && a.rrn_enc), errors:_merchantCheck(data, docs, !!(a && a.rrn_enc)), addr:_kiccAddr(data.addr) };
+        submitted_at: a ? a.submitted_at : null, consent_at: a ? a.consent_at : null, consent_ver: MERCHANT_CONSENT_VER, rrn_set: !!(a && a.rrn_enc), errors:_merchantCheck(data, docs, !!(a && a.rrn_enc)), addr:_kiccAddr(data.addr), progress:_kiccProgress(u, a, data) };
 }
 app.get('/api/merchant/app', (req, res) => {
     const me = requireUser(req, res); if (!me) return; const who = String(req.query.user || me);
@@ -3022,7 +3023,7 @@ const _dbRun = (q, p) => new Promise((ok, no) => db.run(q, p || [], function (e)
 async function _kiccMark(users, from, to, by, extra){
     const now = new Date().toISOString(), done = [];
     for (const u of users) { const [a] = await _dbAll(`SELECT history FROM merchant_apps WHERE user=?`, [u]); if (!a) continue; const h = _parseJson(a.history, []); h.push({ at:now, by, status:to, ...(extra || {}) });
-        const r = await _dbRun(`UPDATE merchant_apps SET status=?, filed_at=CASE WHEN ?='filed' THEN ? WHEN ?='submitted' THEN NULL ELSE filed_at END, updated_at=?, history=? WHERE user=? AND status IN (${from.map(() => '?').join()})`, [to, to, now, to, now, JSON.stringify(h.slice(-50)), u, ...from]); if (r.changes) done.push(u); }
+        const r = await _dbRun(`UPDATE merchant_apps SET status=?, filed_at=CASE WHEN ?='filed' THEN ? WHEN ?='submitted' THEN NULL ELSE filed_at END, kicc=CASE WHEN ?='submitted' THEN NULL ELSE kicc END, updated_at=?, history=? WHERE user=? AND status IN (${from.map(() => '?').join()})`, [to, to, now, to, to, now, JSON.stringify(h.slice(-50)), u, ...from]); if (r.changes) done.push(u); }
     return done;
 }
 let _kiccBusy = false;
@@ -3099,6 +3100,171 @@ app.get('/store/:id', (req, res) => _storeBiz(req.params.id, (e, s, b) => {
     const src = (u) => /^(data:image\/(png|jpe?g|webp|gif);base64,|https:\/\/|\/(?!\/))/i.test(u || '') ? _x(u) : '';
     db.all(`SELECT name, thumbnail, price_original, rx_form FROM products WHERE storeId=? ORDER BY id DESC LIMIT 24`, [s.id], (e2, ps) => res.type('html').send(page(s.name, `<header><div class="in hd">${src(s.logo) ? `<img src="${src(s.logo)}" alt="">` : ''}<div><h1>${_x(s.name)}</h1>${s.description ? `<p>${_x(String(s.description).replace(/<[^>]*>/g, ' ').slice(0, 200))}</p>` : ''}</div><a class="go" href="/?store=${encodeURIComponent(s.id)}">로그인하고 주문하기</a></div></header><main><div class="in"><div class="pl">${(ps || []).map(p => `<div class="p">${src(p.thumbnail) ? `<img src="${src(p.thumbnail)}" alt="">` : '<div class="im">상품 사진 없음</div>'}<div class="t"><b>${_x(p.name)}</b><span>${Number(p.price_original) > 0 ? Number(p.price_original).toLocaleString('ko-KR') + '원' : p.rx_form ? '의뢰 내용에 따라 금액이 정해집니다' : '가격 문의'}</span></div></div>`).join('') || '<p>등록된 상품이 없습니다.</p>'}</div></div></main><footer><div class="in"><h2>사업자 정보</h2>${b ? `<dl>${b.map(([k, v]) => `<dt>${k}</dt><dd>${_x(v)}</dd>`).join('')}</dl>` : '등록된 사업자 정보가 없습니다.'}</div></footer>`)));
 }));
+// ---- 엑셀(.xlsx) 읽기: 보이는 시트의 칸 값만 글자로 꺼낸다. 수식·매크로·바깥 연결은 다루지 않는다
+function _unzip(b, want, max){
+    let e = -1; for (let i = b.length - 22; i >= Math.max(0, b.length - 66000); i--) if (b.readUInt32LE(i) === 0x06054b50) { e = i; break; } if (e < 0) throw new Error('엑셀 파일이 아니거나 깨진 파일입니다.');
+    const out = {}; let p = b.readUInt32LE(e + 16), left = max || 80 * 1024 * 1024;
+    for (let n = b.readUInt16LE(e + 10); n > 0; n--) { if (p + 46 > b.length || b.readUInt32LE(p) !== 0x02014b50) throw new Error('엑셀 파일이 깨져 있습니다.'); const m = b.readUInt16LE(p + 10), cs = b.readUInt32LE(p + 20), nl = b.readUInt16LE(p + 28), at = b.readUInt32LE(p + 42), name = b.toString('utf8', p + 46, p + 46 + nl).replace(/\\/g, '/'); p += 46 + nl + b.readUInt16LE(p + 30) + b.readUInt16LE(p + 32);
+        if (!want(name)) continue; if (at + 30 > b.length) throw new Error('엑셀 파일이 깨져 있습니다.'); const s = at + 30 + b.readUInt16LE(at + 26) + b.readUInt16LE(at + 28), z = b.subarray(s, s + cs); if (left <= 0) throw new Error('엑셀 파일이 너무 큽니다.');
+        const r = m === 0 ? z : m === 8 ? zlib.inflateRawSync(z, { maxOutputLength:left }) : null; if (!r) throw new Error('읽을 수 없는 방식으로 압축된 파일입니다.'); left -= r.length; out[name] = r.toString('utf8'); }
+    return out;
+}
+const _unx = (s) => String(s || '').replace(/&(?:#x([0-9a-f]+)|#(\d+)|(lt|gt|amp|quot|apos));/gi, (_, h, d, n) => n ? { lt:'<', gt:'>', amp:'&', quot:'"', apos:"'" }[n.toLowerCase()] : String.fromCodePoint(Math.min(0x10ffff, h ? parseInt(h, 16) : +d))).replace(/_x000D_/g, '');
+function _readXlsx(b){
+    if (b.length > 8 && b.readUInt32BE(0) === 0xd0cf11e0) throw new Error('암호가 걸렸거나 옛 형식(.xls)입니다. 엑셀에서 연 뒤 암호 없이 .xlsx로 저장해 올려 주세요.');
+    const f = _unzip(b, n => /^xl\/(workbook\.xml|_rels\/workbook\.xml\.rels|sharedStrings\.xml|worksheets\/[^/]+\.xml)$/.test(n)), wb = f['xl/workbook.xml']; if (!wb) throw new Error('엑셀 파일이 아닙니다.');
+    const at = (t, k) => { const m = t.match(new RegExp('(?:^|\\s)' + k + '="([^"]*)"')); return m ? _unx(m[1]) : ''; }, text = (x) => _unx([...x.replace(/<(?:\w+:)?rPh[\s>][\s\S]*?<\/(?:\w+:)?rPh>/g, '').matchAll(/<(?:\w+:)?t(?:\s[^>]*)?>([\s\S]*?)<\/(?:\w+:)?t>/g)].map(m => m[1]).join(''));
+    const rel = {}; for (const m of (f['xl/_rels/workbook.xml.rels'] || '').matchAll(/<(?:\w+:)?Relationship\s([^>]*)>/g)) rel[at(m[1], 'Id')] = at(m[1], 'Target').replace(/^\/?(xl\/)?/, 'xl/');
+    const ss = [...(f['xl/sharedStrings.xml'] || '').matchAll(/<(?:\w+:)?si(?:\s[^>]*)?>([\s\S]*?)<\/(?:\w+:)?si>/g)].map(m => text(m[1])), out = [];
+    for (const m of wb.matchAll(/<(?:\w+:)?sheet\s([^>]*)>/g)) { if (/hidden/i.test(at(m[1], 'state'))) continue; const x = f[rel[at(m[1], 'r:id')]]; if (!x) continue; const rows = [];
+        for (const r of x.matchAll(/<(?:\w+:)?row\s([^>]*[^/])>([\s\S]*?)<\/(?:\w+:)?row>/g)) { const n = +at(r[1], 'r'), row = []; if (!(n > 0 && n <= 20000)) continue;
+            for (const c of r[2].matchAll(/<(?:\w+:)?c\s([^>]*?)(?:\/>|>([\s\S]*?)<\/(?:\w+:)?c>)/g)) { const L = at(c[1], 'r').match(/^[A-Z]+/); if (!L || L[0].length > 2 || !c[2]) continue; const i = [...L[0]].reduce((s, q) => s * 26 + q.charCodeAt(0) - 64, 0) - 1, t = at(c[1], 't'), v = (c[2].match(/<(?:\w+:)?v(?:\s[^>]*)?>([\s\S]*?)<\/(?:\w+:)?v>/) || [])[1]; if (!t || t === 'n') (row.num = row.num || {})[i] = 1; row[i] = (t === 's' ? ss[+v] || '' : t === 'inlineStr' ? text(c[2]) : t === 'e' ? '' : _unx(v)).trim(); }
+            rows[n - 1] = row; }
+        out.push({ name:at(m[1], 'name'), rows }); }
+    return out;
+}
+// ============================================================================================
+// 📋 [KICC 진행] 접수 뒤 단계(전자계약 문자 → 계약 → 카드사 심사 → MID)와 재촉, KICC가 매주 보내는 취합본 반영
+//   진행 정보는 merchant_apps.kicc(JSON)에 둔다. 상태는 'filed' 그대로라 수정 잠금과 상점 하단 표시가 바뀌지 않는다.
+//   재촉과 반영은 관리자가 눌러야만 된다. 취합본에 섞인 다른 업체의 줄은 저장하지도 돌려주지도 않는다.
+// ============================================================================================
+const KICC_SIGN_DAYS = 7;   // 문자를 받은 날을 포함해 7일. 하루를 넉넉히 보고 알린다
+const _dAdd = (ymd, n) => new Date(Date.UTC(+ymd.slice(0,4), +ymd.slice(4,6) - 1, +ymd.slice(6,8) + n)).toISOString().slice(0,10).replace(/-/g, '');
+const _dDiff = (a, b) => Math.round((Date.UTC(+a.slice(0,4), +a.slice(4,6) - 1, +a.slice(6,8)) - Date.UTC(+b.slice(0,4), +b.slice(4,6) - 1, +b.slice(6,8))) / 864e5);
+const _kstYmd = (iso) => iso ? new Date(new Date(iso).getTime() + 324e5).toISOString().slice(0,10).replace(/-/g, '') : '';
+const _hasMid = (mid) => !!mid && mid !== 'LEGACY';
+function _kiccState(a, mid){
+    const k = _parseJson(a && a.kicc, {}), sent = [k.sms, k.resms].filter(Boolean).sort().pop() || '', due = sent ? _dAdd(sent, KICC_SIGN_DAYS - 1) : '', left = due ? _dDiff(due, _yyyymmdd()) : null;
+    const stage = _hasMid(mid) ? 'open' : !a ? 'none' : a.status !== 'filed' ? a.status : k.review === 'reject' ? 'hold' : k.contract ? (k.review === 'pass' ? 'mid' : 'review') : !sent ? 'sms' : left < 0 ? 'late' : 'sign';
+    return { k, sent, due, left, stage };
+}
+const _guidePath = (kind) => path.join(KICC_SHOT_DIR, 'guide_' + (kind === 'corp' ? 'corp' : 'personal') + '.pdf');
+// 준비 서류: KICC 전자계약 매뉴얼(2022.01) 기준
+const _signDocs = (d) => ['사업자등록증명원(사업자등록증은 안 됩니다)', '대표자 신분증', '입금계좌 사본', ...(d.kind === 'corp' ? ['법인등기부등본', '실제 소유 확인 서류(주주명부, 출자자·출연자명부, 정관·규약, 주식 등 변동상황 명세서 중 하나)'] : []), ...(d.agent_phone ? ['대리인 위임장', d.kind === 'corp' ? '법인인감증명서' : '개인인감증명서'] : [])];
+function _kiccProgress(u, a, d){
+    if (!a || !['filed'].includes(a.status)) return null; const s = _kiccState(a, u.mid), p = _digits(d.agent_phone || d.ceo_phone);
+    return { stage:s.stage, filed_at:a.filed_at, sent:s.sent, due:s.due, left:s.left, contract:s.k.contract || '', review:s.k.review || '', said_done:s.k.said_done || '', ask_resend:s.k.ask_resend || '', phone:p ? p.slice(0,3) + '-****-' + p.slice(-4) : '', docs:_signDocs(d), guide:fs.existsSync(_guidePath(d.kind)) };
+}
+// 진행 정보 고치기: 그사이 바뀌었으면 다시 읽어 고친다. fn이 false를 주면 그만둔다
+async function _kiccPut(user, by, fn, hist){
+    for (let i = 0; i < 4; i++) { const [a] = await _dbAll(`SELECT status, kicc, history FROM merchant_apps WHERE user=?`, [user]); if (!a || a.status !== 'filed') return false;
+        const k = _parseJson(a.kicc, {}); if (fn(k) === false) return false; const now = new Date().toISOString(), h = _parseJson(a.history, []); if (hist) h.push({ at:now, by, ...hist });
+        const r = await _dbRun(`UPDATE merchant_apps SET kicc=?, history=?, updated_at=? WHERE user=? AND status='filed' AND IFNULL(kicc,'')=? AND IFNULL(history,'')=?`, [JSON.stringify(k), JSON.stringify(h.slice(-50)), now, user, a.kicc || '', a.history || '']); if (r.changes) return true; }
+    return false;
+}
+function _kiccSet(k, set){
+    const old = [k.sms, k.resms].filter(Boolean).sort().pop() || ''; ['sms','resms','contract','review','review_at','issued','note','memo'].forEach(x => { if (set[x] !== undefined) { if (set[x]) k[x] = set[x]; else delete k[x]; } });
+    const now = [k.sms, k.resms].filter(Boolean).sort().pop() || ''; if (now > old) { delete k.ask_resend; delete k.said_done; } if (k.contract) { delete k.ask_resend; delete k.said_done; }
+}
+// MID 등록 = 결제 열림. 다른 회원이 쓰는 번호면 막는다
+async function _kiccMid(user, mid, by){
+    if (!/^[A-Za-z0-9_\-]{3,40}$/.test(mid)) throw new Error('MID는 영문·숫자 3~40자로 입력해 주세요.'); const dup = await _dbAll(`SELECT name FROM users WHERE mid=? AND name<>?`, [mid, user]); if (dup.length) throw new Error('다른 회원이 이미 쓰는 MID입니다.');
+    const now = new Date().toISOString(), r = await _dbRun(`UPDATE users SET mid=?, mid_issued_at=?, approval_status='approved' WHERE name=? AND IFNULL(mid,'') IN ('','LEGACY') AND EXISTS (SELECT 1 FROM merchant_apps m WHERE m.user=users.name AND m.status='filed')`, [mid, now, user]); if (!r.changes) throw new Error('접수한 가맹점이 아니거나 이미 MID가 있습니다.');
+    const [a] = await _dbAll(`SELECT history FROM merchant_apps WHERE user=?`, [user]), h = _parseJson(a && a.history, []); h.push({ at:now, by, status:'mid' }); await _dbRun(`UPDATE merchant_apps SET rrn_enc=NULL, history=?, updated_at=? WHERE user=?`, [JSON.stringify(h.slice(-50)), now, user]);
+}
+const _kiccBoardRows = () => _dbAll(`SELECT m.user, m.status, m.data, m.note, m.submitted_at, m.filed_at, m.updated_at, m.kicc, u.mid, u.mid_issued_at FROM merchant_apps m JOIN users u ON u.name=m.user WHERE m.status IN ('returned','submitted','filing','filed') AND IFNULL(u.approval_status,'approved')!='rejected'`);
+app.get('/api/admin/kicc-board', async (req, res) => {
+    if (!requireAdmin(req, res)) return; res.set('Cache-Control', 'no-store');
+    try { const rows = await _kiccBoardRows(), cnt = async (q) => new Map((await _dbAll(q).catch(() => [])).map(r => [r.n, r.c])), app_ = await cnt(`SELECT userName n, COUNT(*) c FROM fcm_tokens GROUP BY userName`), web = await cnt(`SELECT userName n, COUNT(*) c FROM push_subs WHERE IFNULL(isApp,0)=0 GROUP BY userName`), [last] = await _dbAll(`SELECT value FROM settings WHERE key='kicc_reply_last'`), [dr] = await _dbAll(`SELECT COUNT(*) c FROM merchant_apps m JOIN users u ON u.name=m.user WHERE m.status='draft' AND IFNULL(u.mid,'') IN ('','LEGACY')`);
+        res.json({ today:_yyyymmdd(), draft:dr ? dr.c : 0, last:last ? _parseJson(last.value, null) : null, guides:{ personal:fs.existsSync(_guidePath('personal')), corp:fs.existsSync(_guidePath('corp')) },
+            rows:rows.map(a => { const d = _parseJson(a.data, {}), s = _kiccState(a, a.mid), k = s.k; return { user:a.user, company:d.company || a.user, kind:d.kind, biz_no:_bizFmt(d.biz_no), phone:_telFmt(d.agent_phone || d.ceo_phone), stage:s.stage, status:a.status, submitted_at:a.submitted_at, filed_at:a.filed_at, updated_at:a.updated_at, sent:s.sent, due:s.due, left:s.left, sms:k.sms || '', resms:k.resms || '', contract:k.contract || '', review:k.review || '', review_at:k.review_at || '', issued:!!k.issued, note:k.note || '', memo:k.memo || '', said_done:k.said_done || '', ask_resend:k.ask_resend || '', nudges:(k.nudges || []).slice(-5), returned:a.status === 'returned' ? a.note : '', mid:_hasMid(a.mid) ? a.mid : '', mid_at:a.mid_issued_at, reach:app_.has(a.user) || web.has(a.user) || APP_ONLINE.get(a.user) > 0 }; }) });
+    } catch (e) { res.status(500).json({ error:e.message }); }
+});
+app.post('/api/admin/kicc-progress', async (req, res) => {
+    const me = requireAdmin(req, res); if (!me) return; const b = req.body || {}, user = String(b.user || ''), x = b.set || {}, set = {}, today = _yyyymmdd();
+    for (const [f, n] of [['sms','문자 보낸 날'],['resms','다시 보낸 날'],['contract','계약을 마친 날']]) if (x[f] !== undefined) { const v = _digits(x[f]); if (v && (!_ymdOk(v) || v > today)) return res.status(400).json({ error:n + '을 확인해 주세요.' }); set[f] = v; }
+    if (x.review !== undefined) { if (!['','pass','reject'].includes(x.review)) return res.status(400).json({ error:'심사 결과를 골라 주세요.' }); set.review = x.review; set.review_at = x.review ? today : ''; } if (x.memo !== undefined) set.memo = String(x.memo).trim().slice(0, 500);
+    const mid = String(b.mid || '').trim();
+    try { if (!await _kiccPut(user, me, k => { if (set.review === (k.review || '')) delete set.review_at; _kiccSet(k, set); }, { status:'progress' })) return res.status(409).json({ error:'KICC에 접수한 가맹점만 고칠 수 있습니다.' }); if (mid) await _kiccMid(user, mid, me); res.json({ success:true }); } catch (e) { res.status(400).json({ error:e.message }); }
+});
+// 재촉: 우리 회원에게 앱·브라우저 알림을 보내고, 화면을 열어 둔 회원에게는 바로 안내 줄을 띄운다
+app.post('/api/admin/kicc-nudge', async (req, res) => {
+    const me = requireAdmin(req, res); if (!me) return; const users = [...new Set((Array.isArray(req.body && req.body.users) ? req.body.users : []).map(String))].slice(0, 100); if (!users.length) return res.status(400).json({ error:'가맹점을 골라 주세요.' }); const sent = [], none = [], skip = [];
+    try { const rows = new Map((await _kiccBoardRows()).map(a => [a.user, a]));
+        for (const u of users) { const a = rows.get(u), s = a && _kiccState(a, a.mid); if (!s || !['sign','late'].includes(s.stage)) { skip.push(u); continue; } const now = Date.now();
+            const ok = await _kiccPut(u, me, k => { const n = k.nudges || []; if (k.contract || n.some(x => now - new Date(x.at).getTime() < 6e5)) return false; k.nudges = [...n, { at:new Date(now).toISOString(), by:me }].slice(-20); }, { status:'nudge' }); if (!ok) { skip.push(u); continue; }
+            const day = `${+s.due.slice(4,6)}월 ${+s.due.slice(6)}일`, body = s.stage === 'late' ? '전자계약 기한이 지났습니다. [카드결제 신청]에서 문자를 다시 요청해 주세요.' : `${day}까지 전자계약을 마쳐 주세요. KICC가 보낸 문자의 링크에서 진행합니다.`, push = { title:'카드결제 전자계약 안내', body, tag:'merchant-app' };
+            const [c] = await _dbAll(`SELECT (SELECT COUNT(*) FROM fcm_tokens WHERE userName=?) + (SELECT COUNT(*) FROM push_subs WHERE userName=? AND IFNULL(isApp,0)=0) c`, [u, u]).catch(() => [{ c:0 }]), live = !!(io.sockets.adapter.rooms.get('user:' + u) || {}).size;
+            try { sendPushToUser(u, push); } catch (_) {} try { io.to('user:' + u).emit('merchant_notice', push); } catch (_) {} (c.c || live ? sent : none).push(u); }
+        console.log('🔔 전자계약 재촉', me, sent.length + '곳, 알림 못 받는 곳 ' + none.length); res.json({ success:true, sent, none, skip });
+    } catch (e) { res.status(500).json({ error:e.message, sent, none, skip }); }
+});
+// 가맹점: 계약을 마쳤다고 알리거나 문자를 다시 요청한다(KICC 확인 전에는 계약 완료로 보지 않는다)
+app.post('/api/merchant/contract', async (req, res) => {
+    const me = requireUser(req, res); if (!me) return; const act = req.body && req.body.act; if (!['done','undone','resend'].includes(act)) return res.status(400).json({ error:'요청이 올바르지 않습니다.' });
+    try { const [u] = await _dbAll(`SELECT mid FROM users WHERE name=?`, [me]); if (u && _hasMid(u.mid)) return res.status(409).json({ error:'이미 카드결제를 받을 수 있습니다.' });
+        const ok = await _kiccPut(me, me, k => { if (k.contract || !(k.sms || k.resms || act === 'resend')) return false; const t = new Date().toISOString(); if (act === 'done') { k.said_done = t; delete k.ask_resend; } else if (act === 'undone') delete k.said_done; else { k.ask_resend = t; delete k.said_done; } }, { status:'said_' + act }); ok ? res.json({ success:true }) : res.status(409).json({ error:'지금은 할 수 없습니다. 화면을 닫았다가 다시 열어 주세요.' });
+    } catch (e) { res.status(500).json({ error:e.message }); }
+});
+app.get('/api/merchant/guide', (req, res) => {
+    const me = requireUser(req, res); if (!me) return; const send = (kind) => { const p = _guidePath(kind); if (!fs.existsSync(p)) return res.status(404).json({ error:'아직 안내서가 없습니다.' }); res.set({ 'Cache-Control':'no-store', 'X-Content-Type-Options':'nosniff' }); res.type('pdf').send(fs.readFileSync(p)); };
+    if (req.query.kind && isAdminName(me)) return send(req.query.kind); db.get(`SELECT data FROM merchant_apps WHERE user=?`, [me], (e, a) => e || !a ? res.status(404).json({ error:'신청이 없습니다.' }) : send(_parseJson(a.data, {}).kind));
+});
+app.post('/api/admin/kicc-guide', (req, res) => {
+    if (!requireAdmin(req, res)) return; const kind = req.body && req.body.kind, buf = Buffer.from(String((req.body && req.body.b64) || '').replace(/^data:[^,]*,/, ''), 'base64'); if (!['personal','corp'].includes(kind) || buf.subarray(0, 5).toString('latin1') !== '%PDF-' || buf.length > 15 * 1024 * 1024) return res.status(400).json({ error:'15MB 이하 PDF만 올릴 수 있습니다.' });
+    try { fs.mkdirSync(KICC_SHOT_DIR, { recursive:true }); fs.writeFileSync(_guidePath(kind), buf); res.json({ success:true }); } catch (e) { res.status(500).json({ error:e.message }); }
+});
+// ---- KICC 회신 취합본 읽기
+// 칸에서 날짜를 꺼낸다(여러 개면 마지막). 연도가 없으면 오늘에서 가장 가까운 지난 날로 본다
+function _kDate(v, today){
+    const s = String(v || '').trim(), ok = (y, m, d) => { const t = String(y) + String(m).padStart(2, '0') + String(d).padStart(2, '0'); return _ymdOk(t) ? t : ''; }; let m, out = '';
+    if (/^\d{5}(\.\d+)?$/.test(s) && +s > 40000 && +s < 60000) return new Date(Date.UTC(1899, 11, 30 + Math.floor(+s))).toISOString().slice(0,10).replace(/-/g, '');
+    if (/^20\d{6}$/.test(s)) return ok(s.slice(0,4), s.slice(4,6), s.slice(6)); if (/^\d{6}$/.test(s)) return ok('20' + s.slice(0,2), s.slice(2,4), s.slice(4));
+    const re = /(?:(20\d\d|\d\d)\s*[.\-\/년]\s*)?(\d{1,2})\s*[.\-\/월]\s*(\d{1,2})(?!\d)/g; while ((m = re.exec(s))) { let d = m[1] ? ok(m[1].length === 2 ? '20' + m[1] : m[1], m[2], m[3]) : ok(today.slice(0,4), m[2], m[3]); if (d && !m[1] && d > today) d = ok(+today.slice(0,4) - 1, m[2], m[3]); if (d) out = d; }
+    return out;
+}
+// 여부 칸: done 끝남, no 아직, bad 거절, ? 모르는 표현, '' 빈칸
+function _kFlag(v, today){
+    const s = String(v || '').trim(); if (!s) return { v:'' }; const date = _kDate(s, today), t = s.replace(/(?:(?:20)?\d\d\s*[.\-\/년]\s*)?\d{1,2}\s*[.\-\/월]\s*\d{1,2}\s*일?/g, '').replace(/[\s()\[\].,:]/g, '').replace(/[○◯ＯO⭕]/gi, 'O').toUpperCase();
+    if (date && (!t || /^\d+$/.test(t))) return { v:'done', date, soft:1 }; if (/^(O|Y|YES|OK|V|✓|✔|완료|완료됨|완|심사완료|계약완료|전자계약완료|발급완료|발급|승인|승인완료|심사승인|통과|정상|체결|체결완료)$/.test(t)) return { v:'done', date };
+    if (/^(X|N|NO|미|미완료|미완|미계약|미체결|미진행|미발급|미발송|대기|대기중|진행|진행중|심사중|심사진행|심사진행중|계약진행중|접수|접수완료|신청|신청완료|예정|-+)$/.test(t)) return { v:'no' }; if (/^(심사)?(부결|거절|반려|불가|부적합|탈락)$/.test(t)) return { v:'bad', date }; return { v:'?' };
+}
+function _kMid(v, num, today){
+    const s = String(v || '').trim(); if (!s) return {}; const f = _kFlag(s, today); if (f.v === 'no') return {}; if (f.v === 'done' && !f.soft) return { issued:1 }; const code = /^(?=.*\d)[A-Za-z0-9_\-]{4,40}$/; let m = s.match(/MID\s*[:=]\s*([A-Za-z0-9_\-]{3,40})/i); if (m) return { mid:m[1] };
+    const w = s.split(/[\s\/,|]+/).filter(Boolean); if (!w.length || w.length > 2 || !w.every(x => code.test(x))) return { odd:1 }; const warn = []; if (w.length === 2) warn.push('MID/TID 순서로 보고 앞의 번호를 골랐습니다.'); if (num && w[0].length < 8) warn.push('숫자로 적힌 번호라 맨 앞의 0이 빠졌을 수 있습니다.'); if (_kDate(w[0], today)) warn.push('날짜일 수도 있는 값입니다.'); return { mid:w[0], warn };
+}
+function _kiccReplyRows(buf){
+    const N = (v) => String(v || '').replace(/\(.*?\)|\s/g, '').toUpperCase(), P = { review:/^심사여부|^심사결과/, contract:/^전자계약/, mid:/^MID/, sms:/^SMS발송/, resms:/^SMS재발송/, note:/^비고/, company:/^사업자명|^상호/, biz:/^사업자(등록)?번호/ }, out = []; let head = null;
+    for (const s of _readXlsx(buf)) for (let i = 0, c = null; i < s.rows.length; i++) { const r = s.rows[i]; if (!r) continue;
+        if (!c) { if (i > 30) break; const h = [...r].map(N), x = {}; for (const k in P) { const j = h.findIndex(v => P[k].test(v)); if (j >= 0) x[k] = j; } if (x.biz === undefined || (x.review === undefined && x.contract === undefined && x.mid === undefined)) continue; if (x.note !== undefined && x.company !== undefined && x.note > x.company) delete x.note; c = x; head = head || x; continue; }
+        const raw = String(r[c.biz] || ''), biz = _digits(/^[\d.]+E\+?\d+$/i.test(raw) ? String(Math.round(+raw)) : raw.replace(/\.0+$/, '')); if (biz.length !== 10) continue; const o = { biz, line:i + 1 }; for (const k in c) if (k !== 'biz') o[k] = r[c[k]] || ''; o.midNum = !!(r.num && r.num[c.mid]); out.push(o); }
+    if (!head) throw new Error('취합본에서 사업자번호와 심사·전자계약·MID 칸을 찾지 못했습니다. KICC가 보낸 취합본이 맞는지 확인해 주세요.');
+    return { rows:out, lack:[['review','심사여부'],['contract','전자계약 여부'],['mid','MID/TID 발급여부'],['sms','SMS발송일자']].filter(([k]) => head[k] === undefined).map(x => x[1]) };
+}
+const _coName = (v) => String(v || '').replace(/주식회사|유한회사|\(주\)|㈜|\(유\)|\s/g, '').toLowerCase(), _md = (d) => d ? `${d.slice(0,4)}.${d.slice(4,6)}.${d.slice(6)}` : '';
+function _kiccReplyDiff(a, r, today){
+    const s = _kiccState(a, a.mid), k = s.k, d = _parseJson(a.data, {}), set = {}, ch = [], warn = [], odd = (n, v) => warn.push(`${n} 칸의 “${String(v).slice(0, 40)}”은 뜻을 알 수 없어 반영하지 않습니다.`); let mid = '', midWarn = [];
+    if (r.company && _coName(r.company) !== _coName(d.company)) warn.push(`상호가 다릅니다. 취합본에는 “${String(r.company).slice(0, 40)}”로 적혀 있습니다.`);
+    for (const [f, n] of [['sms','전자계약 문자'],['resms','문자 다시 보냄']]) { const v = String(r[f] || '').trim(); if (!v || ['no'].includes(_kFlag(v, today).v)) continue; const t = _kDate(v, today); if (!t) { odd(n, v); continue; } if (t > today) { warn.push(`${n} 날짜가 오늘보다 뒤입니다(${_md(t)}).`); continue; } if (a.filed_at && t < _kstYmd(a.filed_at)) { warn.push(`${n} 날짜(${_md(t)})가 접수일보다 빠릅니다. 예전 신청일 수 있어 반영하지 않습니다.`); continue; } if (t !== k[f]) { set[f] = t; ch.push([n, _md(k[f]) || '없음', _md(t)]); } }
+    let f = _kFlag(r.contract, today); if (f.v === '?' || f.v === 'bad') odd('전자계약', r.contract); else if (f.v === 'done' && !k.contract) { set.contract = f.date && f.date <= today ? f.date : today; ch.push(['전자계약', '아직', '마침']); if (f.soft) warn.push('전자계약 칸에 날짜만 있어 마친 날로 읽었습니다.'); } else if (f.v === 'no' && k.contract) warn.push('이미 전자계약을 마친 것으로 되어 있는데 취합본에는 아직으로 적혀 있습니다.');
+    f = _kFlag(r.review, today); const RV = { pass:'통과', reject:'거절' }, to = { done:'pass', bad:'reject' }[f.v]; if (f.v === '?') odd('심사', r.review); else if (to && to !== k.review) { set.review = to; set.review_at = f.date && f.date <= today ? f.date : today; ch.push(['카드사 심사', RV[k.review] || '진행 중', RV[to]]); if (f.soft) warn.push('심사 칸에 날짜만 있어 통과로 읽었습니다.'); } else if (f.v === 'no' && k.review) warn.push('이미 심사 결과가 있는데 취합본에는 진행 중으로 적혀 있습니다.');
+    const m = _kMid(r.mid, r.midNum, today); if (m.odd) odd('MID', r.mid); if (m.issued && !k.issued) { set.issued = true; ch.push(['MID', '아직', '발급됨(번호는 취합본에 없음)']); } if (m.mid) { mid = m.mid; midWarn = m.warn || []; if (!(k.contract || set.contract)) midWarn.push('전자계약을 마쳤다는 표시가 없습니다.'); }
+    const note = String(r.note || '').trim().slice(0, 300); if (note && note !== k.note) { set.note = note; ch.push(['KICC 비고', k.note || '없음', note]); }
+    return { set, ch, warn, mid, midWarn };
+}
+const _kiccReplies = new Map();
+app.post('/api/admin/kicc-reply', async (req, res) => {
+    const me = requireAdmin(req, res); if (!me) return; res.set('Cache-Control', 'no-store'); const buf = Buffer.from(String((req.body && req.body.b64) || '').replace(/^data:[^,]*,/, ''), 'base64'), today = _yyyymmdd(); if (!buf.length || buf.length > 20 * 1024 * 1024) return res.status(400).json({ error:'20MB 이하 엑셀 파일을 골라 주세요.' });
+    let x; try { x = _kiccReplyRows(buf); } catch (e) { return res.status(400).json({ error:/엑셀|취합본|암호|파일/.test(e.message) ? e.message : '엑셀 파일을 읽지 못했습니다. 엑셀에서 연 뒤 .xlsx로 다시 저장해 올려 주세요.' }); }
+    try { const by = new Map(), ours = await _kiccBoardRows(), own = new Map(); x.rows.forEach(r => by.set(r.biz, [...(by.get(r.biz) || []), r])); ours.forEach(a => { const b = _digits(_parseJson(a.data, {}).biz_no); own.set(b, [...(own.get(b) || []), a]); });
+        const items = [], hold = [], same = [], miss = [], save = {}; let used = 0;
+        for (const a of ours) { const d = _parseJson(a.data, {}), b = _digits(d.biz_no), rs = by.get(b) || [], base = { user:a.user, company:d.company || a.user, biz_no:_bizFmt(b) }; if (!rs.length) { if (a.status === 'filed' && !_hasMid(a.mid)) miss.push(base); continue; } used += rs.length;
+            const live = own.get(b).filter(o => o.status === 'filed'); if (_hasMid(a.mid)) { const m = _kMid(rs[rs.length - 1].mid, rs[rs.length - 1].midNum, today); if (m.mid && m.mid !== a.mid && !rs.some(r => _kMid(r.mid, r.midNum, today).mid === a.mid)) hold.push({ ...base, why:`이미 쓰는 MID(${a.mid})와 취합본의 번호(${m.mid})가 다릅니다.` }); else same.push(base); continue; }
+            if (a.status !== 'filed') { hold.push({ ...base, why:'취합본에는 있지만 아직 KICC 접수로 표시하지 않은 신청입니다. 아래 [KICC 접수]에서 먼저 표시해 주세요.' }); continue; } if (live.length > 1) { hold.push({ ...base, why:'사업자번호가 같은 가맹점이 둘 이상이라 어느 곳인지 알 수 없습니다. [고치기]로 직접 입력해 주세요.' }); continue; }
+            const df = rs.map(r => _kiccReplyDiff(a, r, today)); if (new Set(df.map(o => JSON.stringify([o.set, o.mid]))).size > 1) { hold.push({ ...base, why:`취합본 ${rs.map(r => r.line).join(', ')}번째 줄에 내용이 서로 다르게 적혀 있습니다. [고치기]로 직접 입력해 주세요.` }); continue; }
+            const o = df[0]; if (!o.ch.length && !o.mid && !o.warn.length) { same.push(base); continue; } if (o.mid && (await _dbAll(`SELECT 1 FROM users WHERE mid=? AND name<>?`, [o.mid, a.user])).length) { o.warn.push(`MID ${o.mid}는 다른 회원이 쓰고 있어 넣지 않습니다.`); o.mid = ''; } items.push({ ...base, changes:o.ch, warn:o.warn, mid:o.mid, midWarn:o.midWarn }); save[a.user] = { set:o.set, mid:o.mid, was:a.kicc || '', filed:a.filed_at }; }
+        const id = crypto.randomBytes(9).toString('hex'); for (const [k, v] of _kiccReplies) if (Date.now() - v.at > 36e5) _kiccReplies.delete(k); while (_kiccReplies.size > 4) _kiccReplies.delete(_kiccReplies.keys().next().value); _kiccReplies.set(id, { at:Date.now(), by:me, file:String((req.body && req.body.name) || '').slice(0, 120), total:x.rows.length, found:used, save });
+        res.json({ id, total:x.rows.length, others:x.rows.length - used, lack:x.lack, items, hold, same:same.length, miss });
+    } catch (e) { console.error('KICC 회신 읽기 오류:', e.message); res.status(500).json({ error:e.message }); }
+});
+app.post('/api/admin/kicc-reply-apply', async (req, res) => {
+    const me = requireAdmin(req, res); if (!me) return; const b = req.body || {}, p = _kiccReplies.get(String(b.id || '')); if (!p || p.by !== me) return res.status(409).json({ error:'읽은 지 오래됐습니다. 취합본을 다시 올려 주세요.' }); _kiccReplies.delete(String(b.id)); const done = [], opened = [], fail = [];
+    try { for (const c of (Array.isArray(b.picks) ? b.picks : []).slice(0, 500)) { const u = String(c.user), o = p.save[u]; if (!o || (!c.info && !c.mid)) continue; try {
+            const [a] = await _dbAll(`SELECT kicc, filed_at FROM merchant_apps WHERE user=?`, [u]); if (!a || (a.kicc || '') !== o.was || a.filed_at !== o.filed) throw new Error('그사이 내용이 바뀌었습니다. 취합본을 다시 올려 주세요.');
+            if (c.info && Object.keys(o.set).length) { if (!await _kiccPut(u, me, k => _kiccSet(k, o.set), { status:'reply' })) throw new Error('반영하지 못했습니다.'); } done.push(u); if (c.mid && o.mid) { await _kiccMid(u, o.mid, me); opened.push(u); } } catch (e) { fail.push({ user:u, why:e.message }); } }
+        await _dbRun(`INSERT INTO settings (key,value) VALUES ('kicc_reply_last',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, [JSON.stringify({ at:new Date().toISOString(), by:me, file:p.file, found:p.found, applied:done.length })]); console.log('📥 KICC 회신 반영', me, done.length + '곳, MID ' + opened.length); res.json({ success:true, done, opened, fail });
+    } catch (e) { res.status(500).json({ error:e.message, done, opened, fail }); }
+});
 // 💳 판매자(가맹점) MID 게이트 — 규제업종 판매자가 MID 미발급이면 결제 차단 메시지 반환(없으면 null)
 function _requireSellerMid(seller, cb){
     if (!seller) return cb(null);
