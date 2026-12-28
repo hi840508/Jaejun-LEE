@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
     <meta charset="UTF-8">
-    <meta name="rc-release" content="2026-12-24.4">
+    <meta name="rc-release" content="2026-12-28.1">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
     <meta name="color-scheme" content="light only">
     <meta name="supported-color-schemes" content="light">
@@ -3375,7 +3375,7 @@
         <div class="modal-content" style="max-width:720px; max-height:88vh; overflow-y:auto;">
             <div class="modal-header"><span>가맹점 심사 · MID 발급</span><button class="close-btn-x" onclick="closeModal('admin-pending-modal')">&times;</button></div>
             <div style="font-size:12px; color:var(--text-sub); margin-bottom:12px; padding:10px; background:var(--warning-soft); border-radius:8px; line-height:1.6;">
-                신규 가입 가맹점(기공소 등)의 <b>회원정보·사업자등록증·자격증</b>을 확인하고, <b>PDF로 다운로드</b>하여 KICC 심사에 사용하세요.
+                가맹점이 제출한 <b>카드결제 신청</b>을 확인하세요. 고칠 내용이 있으면 [신청 내용]에서 <b>보완 요청</b>을 보냅니다. 심사 메일은 제출한 가맹점만 보냅니다.
                 KICC가 발급한 <b>MID</b>를 각 회원에 입력하면 <b>가입이 완료</b>되어 결제가 가능해집니다.
             </div>
 
@@ -3509,6 +3509,9 @@
             <div class="input-group"><label>세금계산서 이메일</label><input type="email" id="modal-tax-email" placeholder="세금계산서 수신 이메일"></div>
 
             <button class="btn btn-success" style="width:100%; padding:14px;" onclick="saveProfile()">설정 저장</button>
+
+            <!-- 💳 카드결제 신청 -->
+            <button type="button" id="mc-entry" class="btn btn-outline" style="display:none; width:100%; padding:13px; margin-top:8px;" onclick="openMerchantApply()">카드결제 신청 · <span data-s></span></button>
 
             <div style="height:1px; background:var(--border-color); margin:8px 0;"></div>
             <button class="btn" style="width:100%; padding:12px; background:linear-gradient(135deg,#22446b,#0b2b4b); color:#fff; font-weight:800;" onclick="closeModal('profile-modal'); logout();">로그아웃</button>
@@ -4633,7 +4636,7 @@
                         loginSuccess(data);
                         // 💳 KICC 가맹점 심사 대상 — 로그인은 되지만 MID 발급 전 '결제'는 제한됨을 안내
                         if(data.merchant_review) {
-                            setTimeout(function(){ try{ alert('가입이 완료되었습니다! 🎉\n\n다만 신한카드 결제대행(KICC) 가맹점 심사가 진행 중입니다.\n심사·MID 발급이 완료되기 전까지는 결제(판매 대금 수취)가 제한됩니다.\n보통 심사에는 영업일 기준 시간이 소요되며, 완료되면 바로 이용하실 수 있습니다.'); }catch(_){} }, 600);
+                            setTimeout(function(){ try{ showToast('가입했습니다. 카드결제를 받으려면 신청서를 제출해 주세요.'); _mcAfterSignup(); }catch(_){} }, 600);
                         }
                         setTimeout(function(){ try{ window._rcOfferSetupOnce(true); }catch(_){} }, 1200);
                         setTimeout(function(){ try{ window._offerBackupCardAfterSignup && window._offerBackupCardAfterSignup(); }catch(_){} }, 2200);   // ☁️ 백업 카드 등록(선택)
@@ -10667,6 +10670,7 @@
             // 🔐 관리자 권한은 '서버가 준 isAdmin 플래그'로 판정(허용목록 settings.admin_users 기반). 서버가 세션 토큰으로 최종 강제.
             isAdmin = !!(data && data.isAdmin);
             if(window.applyAdminUIState) applyAdminUIState(isAdmin);
+            setTimeout(function(){ try{ window._mcLogin(); }catch(_){} }, 5000);   // 💳 카드결제 신청 안내
 
             // 🔐 기존 소켓이 있으면 정리(중복 연결 방지 — 다른 계정/재로그인 잔존 소켓 제거)
             try { if(window.socket && window.socket.connected){ window.socket.removeAllListeners(); window.socket.disconnect(); } } catch(_){}
@@ -10875,6 +10879,7 @@
             // 📄 모달 대신 메인 페이지(tab-account)로 표시
             try{ _ensureAccountTab(); if(window.switchTab) switchTab('account'); }catch(_){ openModal('profile-modal'); }
             if(window.applyAdminUIState) applyAdminUIState(isAdmin);
+            try{ window._mcRefresh(); }catch(_){}
         }
         // 계정 설정 모달 콘텐츠를 메인 페이지(tab-account)로 1회 이동
         window._ensureAccountTab = function(){
@@ -18677,11 +18682,6 @@ pdfjsScript,
                     let licPreview;
                     if(licNo) {
                         licPreview = `<div style="font-size:11px; color:var(--text-sub); margin-bottom:3px;">면허(자격) 번호</div><div style="font-size:15px; font-weight:800; letter-spacing:.5px; color:var(--text-main); font-family:monospace; background:#f4f4f5; padding:8px 12px; border-radius:8px; user-select:all;">${safe(licNo)}</div>`;
-                    } else if(u.license_doc) {
-                        // 레거시(이미지로 가입한 기존 대기 회원) 호환
-                        licPreview = u.license_doc.startsWith('data:image/')
-                            ? `<img src="${u.license_doc}" style="max-width:200px; max-height:140px; border-radius:6px; border:1px solid var(--border-color); cursor:pointer;" onclick="window.open(this.src, '_blank')">`
-                            : `<a href="${u.license_doc}" target="_blank" style="font-size:12px; color:var(--primary);">첨부 자격증 열기 →</a>`;
                     } else {
                         licPreview = '<div style="color:var(--danger); font-size:11px;">면허번호 미입력</div>';
                     }
@@ -18697,10 +18697,11 @@ pdfjsScript,
                         <div style="flex:1; min-width:200px;">
                             <div style="font-size:11px; color:var(--text-sub); margin-bottom:4px;">자격증 / 사업자 등록증</div>
                             ${licPreview}
-                            ${licNo ? _docThumb(u.license_doc, '자격증(면허증) 사진') : ''}
-                            ${_docThumb(u.biz_doc, '사업자등록증 사본')}
+                            ${/^data:/.test(u.license_doc||'') ? _docThumb(u.license_doc, '자격증(면허증) 사진') : (u.license_doc ? window._mcDocBtn(u.name,'lic','자격증') : '')}
+                            ${/^data:/.test(u.biz_doc||'') ? _docThumb(u.biz_doc, '사업자등록증 사본') : (u.biz_doc ? window._mcDocBtn(u.name,'biz','사업자등록증') : '')}
                         </div>
                         <div style="width:100%; margin-top:8px; padding-top:10px; border-top:1px solid var(--border-color);">
+                            ${window._mcAppRow(u)}
                             <div style="font-size:11px; color:var(--text-sub); margin-bottom:6px; line-height:1.5;">
                                 가입: ${u.created_at ? new Date(u.created_at).toLocaleString('ko-KR') : '-'} · 심사메일: ${u.review_mailed ? '✅ 발송됨' : '미발송'}${u.mid ? ' · 현재 MID: <b style="color:var(--text-main);">'+safe(u.mid)+'</b>' : ''}
                             </div>
@@ -21634,7 +21635,7 @@ pdfjsScript,
             { k:['원위치','치아이동','치아 이동'], a:'🦷 치아 이동: 3D Viewer [모델 > 치아 이동]에서 치아에 마우스를 올리면 하늘색, 누르면 주황색으로 바뀌고 x·y·z축 화살표와 회전 고리로 움직입니다. 근관도 함께 움직이며, [모두 원위치]로 한 번에 되돌립니다. 스페이스 바를 누르면 화면의 선이 모두 사라졌다 다시 나타납니다.' },
             { k:['모델 저장','stl','모델저장'], a:'💾 모델 저장: 3D Viewer [치식 · Segment] 창의 [모델 저장]에서 치아 번호와 턱뼈·신경·스캔·가이드·임플란트를 골라 STL로 저장합니다. 여러 개면 zip 하나로 묶고, 임플란트 계획표(CSV)도 함께 저장할 수 있어요.' },
             { k:['회원','가입','로그인','계정','비밀번호'], a:'👤 회원가입/로그인: 가입 시 실명·은행·계좌를 입력하면 정산 지급과 세금계산서에 자동 반영됩니다. 사업자 회원은 사업자등록증·자격증 사진을 함께 올릴 수 있어요(모바일은 그 자리에서 촬영 가능). 가입 직후에는 공유폴더 백업 서비스를 위한 결제 카드 등록(선택)을 안내해 드려요(지금 청구되지 않습니다 · 나중에 지갑에서도 가능).' },
-            { k:['가맹점','심사','mid','가입완료','사업자등록증','자격증','결제제한','심사중','승인대기'], a:'🏷 가맹점 심사(MID 발급): 기공소 등 사업자 회원은 가입 시 사업자등록증·자격증 사진을 올릴 수 있어요(모바일은 바로 촬영). 가입 후 바로 로그인·이용이 가능하지만, 신한카드 결제대행(KICC) 가맹점 심사와 MID 발급이 끝나기 전까지는 결제(판매 대금 수취)만 제한됩니다. 관리자가 KICC에서 받은 MID를 입력하면 가입이 완료되어 결제가 열려요. (관리자: "가맹점 심사·MID 발급" 화면에서 회원별 심사 PDF 다운로드 · MID 입력 · 신규 가입자 자동 이메일 발송을 설정할 수 있습니다.) MID를 잘못 입력했으면 관리자 회원 목록에서 해당 회원을 열어(회원 정보 보기) "KICC 가맹점 MID" 값을 고쳐 저장하면 됩니다. 값을 비우고 저장하면 그 가맹점은 결제가 다시 차단되고 심사 대기로 돌아갑니다.' },
+            { k:['가맹점','심사','mid','가입완료','사업자등록증','자격증','결제제한','심사중','승인대기','카드결제 신청','카드결제','kicc','신청서','주민번호','생년월일','보완 요청'], a:'💳 카드결제 신청: 카드로 판매 대금을 받으려면 KICC와 카드사의 심사가 필요해요.\n\n1) [계정 설정]에서 [카드결제 신청]을 누르세요. 기공소·병의원·약국·의약 도소매 회원은 가입 직후에도 신청서가 열려요.\n2) 사업자 구분, 개업일, 대표자 생년월일 6자리, 휴대폰, 주소를 채우고 사업자등록증을 올려 주세요. 주민등록번호 전체는 받지 않아요.\n3) 정보 제공에 동의하고 [제출]을 누르세요. 다 못 채웠으면 [임시 저장]했다가 이어서 쓸 수 있어요.\n4) 고칠 곳이 있으면 [보완 필요]와 이유가 표시돼요. 고쳐서 다시 제출하면 됩니다.\n\n올린 서류는 본인과 관리자만 볼 수 있어요. 심사가 끝나고 가맹점 번호(MID)가 등록되기 전에도 로그인과 다른 기능은 그대로 쓸 수 있고, 카드결제 받기만 제한돼요.\n\n관리자: [가입 승인 대기]에서 가맹점별 [신청 내용]과 서류를 확인하고 [보완 요청]을 보내거나 MID를 입력할 수 있어요. MID를 비우고 저장하면 결제가 다시 막힙니다.' },
             { k:['충전','입금','잔액','결제수단'], a:'💳 결제: 모든 결제는 카드로 진행됩니다(잔액·충전 기능은 종료). 카드 결제는 결제창에서 안전하게 진행되며 카드 정보는 서버에 저장되지 않아요. 정기 결제용 카드는 "내 지갑 > 결제 관리"에서 한 번 등록하면 다음부터 자동 결제됩니다.' },
             { k:['출금','정산','인출','정산지급','자동지급','계좌지급'], a:'🏦 정산 지급: 판매 대금은 구매확정 후 정산예정일(구매확정+3영업일 또는 배송완료+5영업일 중 빠른 날)이 되면 수수료(2.7%)를 제외한 금액이 가입 시 등록한 은행 계좌로 자동 입금됩니다. 별도 출금 신청이 필요 없어요. 지급 내역은 지갑의 거래/정산 내역에서 확인할 수 있습니다.' },
             { k:['카드등록','카드 등록','결제카드','카드 추가','카드없음','카드 안내','결제수단 등록'], a:'💳 카드 등록: 로그인하면 결제 카드 등록 안내가 떠요. [카드 등록하기]를 누르고 카드사 인증 창에서 카드 정보를 입력하면 끝! 등록만 하는 것이라 지금 청구되지 않아요. 나중에 하셔도 되고, 언제든 "내 지갑 ▸ + 카드 등록"에서 등록할 수 있습니다. 카드 정보는 서버에 저장되지 않고 카드사(PG)에서 안전하게 관리됩니다.' },
@@ -25347,6 +25348,113 @@ pdfjsScript,
   setInterval(function(){ if(window.__rcPendingAttach.length) flush(); }, 1500);
 })();
 </script>
+<!-- 카드결제 신청(KICC 가맹점 접수 정보) -->
+<style>
+#mc-ov{position:fixed;inset:0;z-index:100001;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:14px}
+#mc-ov .mc{width:620px;max-width:100%;max-height:92vh;display:flex;flex-direction:column;background:var(--panel-bg,#fff);color:var(--text-main);border:1px solid var(--border-color);border-radius:14px;box-sizing:border-box;overflow:hidden}
+#mc-ov header{display:flex;align-items:center;gap:10px;padding:16px 20px;border-bottom:1px solid var(--border-color);font-size:17px;font-weight:800}
+#mc-ov header button{margin-left:auto;border:0;background:none;color:var(--text-sub);font-size:24px;line-height:1;cursor:pointer;padding:4px 8px}
+#mc-ov .bd{overflow:auto;padding:16px 20px;flex:1;min-height:0}#mc-ov footer{display:flex;gap:8px;justify-content:flex-end;padding:12px 20px;border-top:1px solid var(--border-color)}
+#mc-ov h4{margin:20px 0 10px;font-size:14px}#mc-ov h4:first-child{margin-top:0}
+#mc-ov .g{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}#mc-ov .w{grid-column:1/-1}#mc-ov .input-group input{width:100%;box-sizing:border-box;min-width:0}
+#mc-ov .er{color:var(--danger);font-size:12px;min-height:0}#mc-ov .bad input{border-color:var(--danger)!important}#mc-ov small{font-weight:400;color:var(--text-sub)}
+#mc-ov .st{padding:11px 13px;border:1px solid var(--border-color);border-radius:10px;font-size:13px;line-height:1.6;margin-bottom:16px}#mc-ov .st.r{border-color:var(--danger)}
+#mc-ov .seg{display:flex;gap:8px}#mc-ov .seg label{flex:1;display:flex;align-items:center;gap:8px;padding:11px;border:1px solid var(--border-color);border-radius:9px;cursor:pointer;color:var(--text-main)}
+#mc-ov .doc{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 12px;border:1px solid var(--border-color);border-radius:10px;margin-bottom:8px;font-size:13px}#mc-ov .doc b{flex:1 1 150px}
+#mc-ov .ag{max-height:150px;overflow:auto;border:1px solid var(--border-color);border-radius:9px;padding:10px 12px;font-size:12px;line-height:1.7;color:var(--text-sub)}
+#mc-ov .ck{display:flex;gap:8px;align-items:flex-start;margin-top:10px;font-size:13px;cursor:pointer}#mc-ov table{width:100%;border-collapse:collapse;font-size:13px}#mc-ov td{padding:7px 8px;border-bottom:1px solid var(--border-color);vertical-align:top;word-break:break-all}#mc-ov td:first-child{width:130px;color:var(--text-sub);word-break:keep-all}
+body:has(#mc-ov) #rc-newbar{display:none}
+#mc-bar{position:fixed;left:50%;bottom:84px;transform:translateX(-50%);z-index:99000;display:flex;align-items:center;gap:10px;flex-wrap:wrap;box-sizing:border-box;width:max-content;max-width:calc(100vw - 24px);background:var(--panel-bg,#fff);color:var(--text-main);border:1px solid var(--border-color);border-radius:12px;padding:11px 14px;font-size:13.5px;box-shadow:0 10px 30px rgba(0,0,0,.25)}
+#mc-pic{position:fixed;inset:0;z-index:100002;background:rgba(0,0,0,.8);display:flex;align-items:center;justify-content:center;padding:20px}#mc-pic img{max-width:100%;max-height:100%}
+@media(max-width:560px){#mc-ov{padding:0}#mc-ov .mc{max-height:100vh;height:100%;border-radius:0}#mc-ov .g{grid-template-columns:1fr}}
+</style>
+<script>
+(function(){
+    const api=(p,b)=>fetch(API_URL+p,b?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}:undefined).then(async r=>{ const j=await r.json().catch(()=>({})); return {ok:r.ok,status:r.status,j}; }).catch(()=>({ok:false,status:0,j:{error:'서버에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요.'}}));
+    const E=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    const DOC={biz:'사업자등록증',lic:'면허증·자격증'}, STAT={none:'신청 전',draft:'작성 중',submitted:'제출함',returned:'보완 필요'};
+    // [이름, 제목, 도움말, 예시, 숫자칸, 넓게]
+    const F=[['사업자 정보',[['company','상호','사업자등록증과 똑같이','',0],['biz_no','사업자등록번호','','123-45-67890',1],['corp_no','법인등록번호','','13자리',1],['capital','자본금 (원)','','50000000',1],['open_date','개업일','','20150302',1],['branch_date','지점 오픈일','지점만 · 선택','20200101',1],['industry','업종','','예: 제조업',0],['item','판매하는 상품','실제로 파는 것','예: 치과기공물',0]]],
+        ['대표자와 연락처',[['ceo','대표자명','','',0],['ceo_birth','대표자 생년월일','6자리만','800315',1],['ceo_phone','대표자 휴대폰','전자계약 문자를 받는 번호','010-0000-0000',1],['biz_phone','사업장 전화번호','','02-000-0000',1],['fax','팩스','없으면 비워 두세요','',1],['email','이메일','','',0],['agent_name','대리인 이름','대리인이 계약할 때만','',0],['agent_phone','대리인 휴대폰','','',1]]],
+        ['사업장 주소',[['zip','우편번호','','',1],['addr','주소','','[주소 찾기]를 눌러 주세요',0,1],['addr_detail','상세 주소','','예: 4층 402호',0,1],['url','홈페이지 주소','없으면 비워 두세요','https://',0,1]]]];
+    const NAME={kind:'사업자 구분'}; F.forEach(g=>g[1].forEach(f=>NAME[f[0]]=f[1]));
+    const CONSENT='<b>받는 곳</b> 한국정보통신㈜(KICC), KICC를 통해 가맹점을 심사하는 카드사<br><b>쓰는 목적</b> 카드결제 가맹점 심사, 전자계약 안내, 가맹점 번호(MID) 발급<br><b>보내는 항목</b> 상호, 사업자등록번호, 법인등록번호·자본금(법인), 개업일, 업종·상품, 대표자명, 대표자 생년월일, 대표자·대리인 휴대폰, 전화·팩스, 이메일, 사업장 주소, 홈페이지 주소, 사업자등록증·면허증 사본<br><b>보관 기간</b> 받는 곳에서 심사와 계약 목적을 다할 때까지(법에서 보관을 정한 경우 그 기간)<br><b>동의하지 않을 권리</b> 동의하지 않아도 회원 이용은 가능하지만, 카드결제 신청은 할 수 없습니다.<br>주민등록번호는 받지 않습니다.';
+    let V=null, busy=false, dirty=false;
+    const shut=()=>{ const o=document.getElementById('mc-ov'); if(o)o.remove(); V=null; dirty=false; };
+    const tryShut=()=>{ if(busy) return; if(dirty&&!confirm('저장하지 않은 내용이 있습니다. 닫을까요?')) return; shut(); };
+    function frame(title,body,foot){ const o=document.getElementById('mc-ov'); if(o)o.remove(); const d=document.createElement('div'); d.id='mc-ov';
+        d.innerHTML='<div class="mc" role="dialog" aria-modal="true" aria-label="'+E(title)+'"><header><span>'+E(title)+'</span><button type="button" aria-label="닫기" data-x>&times;</button></header><div class="bd">'+body+'</div><footer>'+foot+'</footer></div>';
+        document.body.appendChild(d); d.querySelector('[data-x]').onclick=tryShut; return d; }
+    async function showDoc(user,kind){
+        try{ const r=await fetch(API_URL+'/api/merchant/doc/'+encodeURIComponent(user)+'/'+kind); if(!r.ok) throw 0; const b=await r.blob(), u=URL.createObjectURL(b);
+            if(/^image\/(jpeg|png|webp|gif|bmp)/.test(b.type)){ const p=document.createElement('div'); p.id='mc-pic'; p.innerHTML='<img alt="'+DOC[kind]+'"><button type="button" class="btn btn-outline" style="position:absolute;top:14px;right:14px;background:#15171b;color:#fff">닫기</button>'; p.firstChild.src=u; p.lastChild.onclick=()=>{ p.remove(); URL.revokeObjectURL(u); }; document.body.appendChild(p); }
+            else { const a=document.createElement('a'); a.href=u; a.download=DOC[kind]+'_'+user+(b.type==='application/pdf'?'.pdf':'.heic'); a.click(); setTimeout(()=>URL.revokeObjectURL(u),4000); }
+        }catch(_){ showToast('서류를 열지 못했습니다.'); }
+    }
+    // 사진은 읽기 좋은 크기로 줄여 올린다(위치 정보도 함께 지워진다). 못 여는 형식은 원본 그대로
+    const read=f=>new Promise((ok,no)=>{ const r=new FileReader(); r.onload=()=>ok(r.result); r.onerror=no; r.readAsDataURL(f); });
+    async function pack(f){ if(!/^image\//.test(f.type)) return read(f);
+        try{ const b=await createImageBitmap(f,{imageOrientation:'from-image'}), k=Math.min(1,2400/Math.max(b.width,b.height)), c=document.createElement('canvas'); c.width=Math.round(b.width*k); c.height=Math.round(b.height*k); const g=c.getContext('2d'); g.fillStyle='#fff'; g.fillRect(0,0,c.width,c.height); g.drawImage(b,0,0,c.width,c.height); return c.toDataURL('image/jpeg',.9); }catch(_){ return read(f); } }
+    const vals=o=>{ const d={}; o.querySelectorAll('[data-k]').forEach(i=>d[i.dataset.k]=i.value.trim()); const k=o.querySelector('[name=mc-kind]:checked'); d.kind=k?k.value:''; return d; };
+    function marks(o,er){ o.querySelectorAll('[data-e]').forEach(x=>{ const m=(er||{})[x.dataset.e]||''; x.textContent=m; const g=x.closest('.input-group'); if(g)g.classList.toggle('bad',!!m); }); }
+    function kindUI(o){ const c=vals(o).kind==='corp'; ['corp_no','capital'].forEach(k=>{ o.querySelector('[data-k='+k+']').closest('.input-group').style.display=c?'':'none'; }); }
+    const docRow=(k,must)=>'<div class="doc"><b>'+DOC[k]+' <small>'+(V.docs[k]?'올림':must?'필수':'선택')+'</small></b>'+(V.docs[k]?'<button type="button" class="btn btn-outline" data-see="'+k+'" style="padding:7px 12px">보기</button>':'')+'<button type="button" class="btn btn-outline" data-up="'+k+'" style="padding:7px 12px">'+(V.docs[k]?'바꾸기':'올리기')+'</button><input type="file" accept="image/*,application/pdf" data-file="'+k+'" hidden></div>';
+    function form(){
+        const d=V.data, sent=V.status==='submitted';
+        const state=V.status==='returned'?'<div class="st r"><b>보완이 필요합니다.</b><br>'+E(V.note)+'<br>고친 뒤 다시 제출해 주세요.</div>':sent?'<div class="st"><b>제출했습니다.</b> 관리자가 확인한 뒤 KICC에 접수합니다. 접수 전에는 고쳐서 다시 제출할 수 있습니다.</div>':'<div class="st">카드결제를 받으려면 KICC와 카드사의 심사가 필요합니다. 아래 정보를 제출하면 접수를 대신 진행합니다.</div>';
+        const inp=f=>'<div class="input-group'+(f[5]?' w':'')+'"><label for="mc-'+f[0]+'">'+f[1]+(f[2]?' <small>'+f[2]+'</small>':'')+'</label><input id="mc-'+f[0]+'" data-k="'+f[0]+'" value="'+E(d[f[0]])+'" placeholder="'+E(f[3])+'"'+(f[4]?' inputmode="numeric"':'')+(f[0]==='ceo_birth'?' maxlength="6"':'')+' autocomplete="off"><div class="er" data-e="'+f[0]+'"></div></div>';
+        const o=frame('카드결제 신청',state+'<h4>사업자 구분</h4><div class="seg"><label><input type="radio" name="mc-kind" value="personal"'+(d.kind==='personal'?' checked':'')+'>개인사업자</label><label><input type="radio" name="mc-kind" value="corp"'+(d.kind==='corp'?' checked':'')+'>법인사업자</label></div><div class="er" data-e="kind"></div>'
+            +F.map(g=>'<h4>'+g[0]+(g[0]==='사업장 주소'?' <button type="button" class="btn btn-outline" data-addr style="padding:6px 12px;margin-left:8px">주소 찾기</button>':'')+'</h4><div class="g">'+g[1].map(inp).join('')+'</div>').join('')
+            +'<h4>서류</h4><div data-docs></div><div class="er" data-e="doc_biz"></div><h4>정보 제공 동의</h4><div class="ag">'+CONSENT+'</div><label class="ck"><input type="checkbox" data-consent>위 정보를 KICC와 카드사에 제공하는 데 동의합니다. 신청자가 대표자가 아니면 대표자의 동의를 받았습니다.</label><div class="er" data-e="consent"></div>',
+            '<button type="button" class="btn btn-outline" data-save>'+(sent?'작성 중으로 저장':'임시 저장')+'</button><button type="button" class="btn btn-success" data-send>'+(sent?'고쳐서 다시 제출':'제출')+'</button>');
+        const docs=()=>{ const h=o.querySelector('[data-docs]'); h.innerHTML=docRow('biz',1)+docRow('lic',0);
+            h.querySelectorAll('[data-see]').forEach(b=>b.onclick=()=>showDoc(V.user,b.dataset.see)); h.querySelectorAll('[data-up]').forEach(b=>b.onclick=()=>h.querySelector('[data-file='+b.dataset.up+']').click());
+            h.querySelectorAll('[data-file]').forEach(i=>i.onchange=async()=>{ const f=i.files[0], k=i.dataset.file; i.value=''; if(!f||busy) return; if(f.size>20*1048576) return showToast('20MB 이하 파일만 올릴 수 있습니다.');
+                busy=true; const b=h.querySelector('[data-up='+k+']'); b.textContent='올리는 중'; b.disabled=true; let r; try{ r=await api('/api/merchant/doc',{kind:k,b64:await pack(f)}); }catch(_){ r={ok:false,j:{error:'파일을 읽지 못했습니다.'}}; } busy=false;
+                if(r.ok){ V.docs[k]=true; if(k==='biz')o.querySelector('[data-e=doc_biz]').textContent=''; } else showToast(r.j.error||'올리지 못했습니다.'); docs(); }); };
+        docs(); kindUI(o); o.querySelectorAll('[name=mc-kind]').forEach(r=>r.onchange=()=>{ dirty=true; kindUI(o); });
+        o.querySelector('.bd').addEventListener('input',e=>{ dirty=true; const k=e.target.dataset&&(e.target.dataset.k||('consent' in e.target.dataset?'consent':'')), x=k&&o.querySelector('[data-e='+k+']'); if(x&&x.textContent){ x.textContent=''; const g=x.closest('.input-group'); if(g)g.classList.remove('bad'); } });
+        o.querySelector('[data-addr]').onclick=()=>window._openDaumPostcode(a=>{ const set=(k,v)=>{ o.querySelector('[data-k='+k+']').value=v; o.querySelector('[data-e='+k+']').textContent=''; }; dirty=true; set('zip',a.zonecode||''); set('addr',a.roadAddress||a.jibunAddress||a.address||''); const t=o.querySelector('[data-k=addr_detail]'); if(!t.value&&a.buildingName)t.value=a.buildingName; t.focus(); });
+        const go=async submit=>{ if(busy) return; busy=true; const bs=o.querySelectorAll('footer button'); bs.forEach(b=>b.disabled=true); const r=await api('/api/merchant/app',{data:vals(o),submit,consent:o.querySelector('[data-consent]').checked}); busy=false; bs.forEach(b=>b.disabled=false);
+            if(r.ok){ dirty=false; showToast(submit?'신청을 제출했습니다.':'저장했습니다.'); if(submit)shut(); refresh(); return; }
+            if(r.status===422){ marks(o,r.j.errors); const f=[...o.querySelectorAll('[data-e]')].find(x=>x.textContent); if(f)f.parentElement.scrollIntoView({block:'center'}); showToast('표시된 '+Object.keys(r.j.errors).length+'곳을 확인해 주세요.'); return; }
+            showToast(r.j.error||'저장하지 못했습니다.'); };
+        o.querySelector('[data-save]').onclick=()=>go(false); o.querySelector('[data-send]').onclick=()=>go(true);
+    }
+    const fmt=(k,v)=>k==='kind'?({personal:'개인사업자',corp:'법인사업자'}[v]||''):v;
+    const table=v=>'<table>'+['kind'].concat(...F.map(g=>g[1].map(f=>f[0]))).filter(k=>v.data[k]).map(k=>'<tr><td>'+NAME[k]+'</td><td>'+E(fmt(k,v.data[k]))+(k==='addr'&&v.addr.no?'<br><small>KICC 양식: '+E(v.addr.road)+' / '+E(v.addr.no)+'</small>':'')+'</td></tr>').join('')+'</table>';
+    const see=(o,u)=>o.querySelectorAll('[data-see]').forEach(b=>b.onclick=()=>showDoc(u,b.dataset.see));
+    const docBtns=v=>Object.keys(DOC).filter(k=>v.docs[k]).map(k=>'<button type="button" class="btn btn-outline" data-see="'+k+'" style="padding:8px 12px;margin:12px 8px 0 0">'+DOC[k]+' 보기</button>').join('');
+    window.openMerchantApply=async function(){
+        const r=await api('/api/merchant/app'); if(!r.ok) return showToast(r.j.error||'신청 정보를 불러오지 못했습니다.'); V=r.j; dirty=false; const b=document.getElementById('mc-bar'); if(b)b.remove();
+        if(!V.eligible){ V=null; return showToast('사업자 회원만 신청할 수 있습니다.'); }
+        if(V.editable) return form();
+        const o=frame('카드결제 신청','<div class="st"><b>'+(V.has_mid?'카드결제를 받을 수 있습니다.':'KICC에 접수했습니다.')+'</b>'+(V.has_mid?'':' 내용을 고치려면 관리자에게 문의해 주세요.')+'</div>'+table(V)+docBtns(V),'<button type="button" class="btn btn-outline" data-c>닫기</button>'); see(o,V.user); o.querySelector('[data-c]').onclick=shut;
+    };
+    // 관리자: 제출 내용 확인과 보완 요청
+    window.openMerchantReview=async function(name){
+        const r=await api('/api/merchant/app?user='+encodeURIComponent(name)); if(!r.ok) return showToast(r.j.error||'불러오지 못했습니다.'); const v=r.j, bad=Object.values(v.errors||{});
+        const o=frame('신청 내용 · '+name,'<div class="st'+(bad.length?' r':'')+'"><b>'+E(STAT[v.status]||v.status)+'</b>'+(v.submitted_at?' · '+new Date(v.submitted_at).toLocaleString('ko-KR'):'')+(v.note?'<br>보완 요청: '+E(v.note):'')+(bad.length?'<br>'+bad.map(E).join('<br>'):'')+'</div>'+table(v)+docBtns(v),(v.status==='submitted'?'<button type="button" class="btn btn-outline" data-r>보완 요청</button>':'')+'<button type="button" class="btn btn-outline" data-c>닫기</button>');
+        see(o,name); o.querySelector('[data-c]').onclick=shut; const b=o.querySelector('[data-r]');
+        if(b) b.onclick=()=>{ const f=o.querySelector('footer'); f.innerHTML='<input data-n placeholder="고칠 내용을 적어 주세요" style="flex:1;min-width:0;padding:10px;border:1px solid var(--border-color);border-radius:8px;background:transparent;color:inherit"><button type="button" class="btn btn-success">보내기</button>'; const i=f.firstChild; i.focus();
+            f.lastChild.onclick=async()=>{ if(!i.value.trim()) return i.focus(); const x=await api('/api/admin/merchant-return',{name,note:i.value}); if(!x.ok) return showToast(x.j.error||'보내지 못했습니다.'); showToast('보완 요청을 보냈습니다.'); shut(); try{ loadPendingApprovals(); }catch(_){} }; };
+    };
+    window._mcDocBtn=(user,kind,label)=>'<button type="button" class="btn btn-outline" style="margin-top:8px;padding:7px 12px;font-size:12.5px" data-mc-user="'+E(user)+'" data-mc-doc="'+kind+'">'+label+' 보기</button>';
+    window._mcAppRow=u=>'<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;font-size:13px"><b>카드결제 신청: '+E(STAT[u.app_status||'none']||u.app_status)+'</b>'+(u.app_submitted_at?'<span style="color:var(--text-sub)">'+new Date(u.app_submitted_at).toLocaleDateString('ko-KR')+'</span>':'')+(u.app_status?'<button type="button" class="btn btn-outline" style="padding:6px 12px;font-size:12.5px" data-mc-user="'+E(u.name)+'" data-mc-app="1">신청 내용</button>':'')+'</div>';
+    document.addEventListener('click',e=>{ const b=e.target.closest&&e.target.closest('[data-mc-user]'); if(!b) return; if(b.dataset.mcApp) openMerchantReview(b.dataset.mcUser); else showDoc(b.dataset.mcUser,b.dataset.mcDoc); });
+    // 계정 설정의 신청 줄과 로그인 뒤 안내
+    async function refresh(){ const box=document.getElementById('mc-entry'); if(!box) return null; const u=typeof currentUser!=='undefined'&&currentUser; box.style.display='none'; if(!u||!u.business_type||u.business_type==='individual') return null;
+        const r=await api('/api/merchant/app'); if(!r.ok||!r.j.eligible) return null; const v=r.j; box.style.display=''; box.querySelector('[data-s]').textContent=v.has_mid?'사용 중':v.editable?STAT[v.status]:'KICC 접수'; return v; }
+    window._mcRefresh=refresh;
+    window._mcLogin=async function(){ const v=await refresh(); if(!v||!v.required||!v.editable||v.status==='submitted'||document.getElementById('mc-ov')) return; const K='mc_later_'+v.user, t=+localStorage.getItem(K)||0; if(v.status!=='returned'&&Date.now()-t<86400000) return;
+        const old=document.getElementById('mc-bar'); if(old)old.remove(); const b=document.createElement('div'); b.id='mc-bar'; b.setAttribute('role','status'); b.innerHTML='<span>'+(v.status==='returned'?'카드결제 신청에 고칠 내용이 있습니다.':'카드결제를 받으려면 신청서를 제출해 주세요.')+'</span><button type="button" class="btn btn-success" style="padding:8px 14px">신청서 열기</button><button type="button" class="btn btn-outline" style="padding:8px 12px">나중에</button>';
+        const [a,c]=b.querySelectorAll('button'); a.onclick=()=>openMerchantApply(); c.onclick=()=>{ try{ localStorage.setItem(K,Date.now()); }catch(_){} b.remove(); }; document.body.appendChild(b); };
+    // 가입 직후: 공유폴더 지정 창이 끝난 뒤에 신청서를 연다(겹치지 않게)
+    window._mcAfterSignup=function(){ const me=currentUser&&currentUser.name; let n=0; const t=setInterval(()=>{ if(!currentUser||currentUser.name!==me||++n>800){ clearInterval(t); return; } if(n<4||document.getElementById('sf-required-gate')) return; clearInterval(t); if(!document.getElementById('mc-ov')) openMerchantApply(); },700); };
+    // 뒤에 열린 파일 화면의 ESC 처리보다 먼저 받는다
+    window.addEventListener('keydown',e=>{ if(e.key!=='Escape') return; const p=document.getElementById('mc-pic'); if(!p&&!document.getElementById('mc-ov')) return; e.preventDefault(); e.stopPropagation(); if(p) p.lastChild.click(); else tryShut(); },true);
+})();
+</script>
 <!-- 새 기능 안내: 배포할 때마다 맨 위 rc-release 값과 아래 REL 목록을 함께 바꾼다(앱 설치 버전과 별개) -->
 <style>
 #rc-new{position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;padding:18px}
@@ -25364,6 +25472,8 @@ pdfjsScript,
     if(window.top!==window) return;
     const ID=(document.querySelector('meta[name="rc-release"]')||{}).content||''; if(!ID) return;
     const REL=[
+        { d:'2026-12-28', g:[
+            ['카드결제 신청',['[계정 설정 ▸ 카드결제 신청]에서 카드결제를 받기 위한 신청서를 쓰고 제출합니다.','사업자등록증 같은 가입 서류는 본인과 관리자만 볼 수 있습니다.']] ] },
         { d:'2026-12-24', g:[
             ['파일카드',['저장하거나 환자를 다시 눌러도 파일카드가 새로 그려지지 않고, 보던 자리와 골라 둔 카드가 그대로 이어집니다.']],
             ['3D Viewer · 안정성',['그래픽 카드가 멈춰도 단면과 측정은 계속 쓸 수 있고, 3D 화면은 스스로 다시 연결합니다.']],

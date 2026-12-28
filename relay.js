@@ -19,6 +19,12 @@ app.use(express.urlencoded({ extended: true, limit: '1000mb' }));
 // 이제: 파일을 서버 로컬 디스크(chat_uploads/)에 1회 저장하고 메시지엔 URL만 담는다 → 로딩 시 썸네일/URL만, 원본은 클릭 시 지연 로드 + 브라우저 캐시.
 const CHAT_UPLOAD_DIR = path.join(__dirname, 'chat_uploads');
 try { fs.mkdirSync(CHAT_UPLOAD_DIR, { recursive: true }); } catch (e) { console.warn('chat_uploads 생성 실패', e && e.message); }
+// 🔒 가입·심사 서류(사업자등록증·자격증) — 채팅 첨부와 달리 14일 자동삭제·공개 주소 대상이 아니다. 본인·관리자만 /api/merchant/doc 으로 연다.
+const PRIVATE_DOC_DIR = path.join(__dirname, 'private_docs');
+try {
+    fs.mkdirSync(PRIVATE_DOC_DIR, { recursive: true, mode: 0o700 });
+    for (const f of fs.readdirSync(CHAT_UPLOAD_DIR)) if (/^regdoc_/.test(f)) { fs.renameSync(path.join(CHAT_UPLOAD_DIR, f), path.join(PRIVATE_DOC_DIR, f)); console.log('🔒 가입 서류를 비공개 폴더로 옮김'); }
+} catch (e) { console.warn('가입 서류 옮기기 실패:', e && e.message); }
 app.use('/chat-files', express.static(CHAT_UPLOAD_DIR, { maxAge: '365d', immutable: true }));
 
 // ☁️ Cloudflare R2 첨부 오프로드 — r2.config.json(비공개, git 제외) 또는 환경변수 있으면 R2에 저장(무료 egress). 없으면 로컬 디스크.
@@ -50,6 +56,7 @@ function cleanupOldChatAttachments() {
             const fp = path.join(CHAT_UPLOAD_DIR, f);
             try {
                 const st = fs.statSync(fp);
+                if (/^regdoc_/.test(f)) continue;   // 옮기지 못한 가입 서류는 지우지 않는다
                 if (st.isFile() && (now - st.mtimeMs) > CHAT_ATTACH_TTL_MS) { freed += st.size; fs.rmSync(fp, { force: true }); removed++; }
             } catch (_) {}
         }
@@ -1015,6 +1022,7 @@ function initTables() {
         db.run(`ALTER TABLE users ADD COLUMN tax_email TEXT`, () => {});      // 세금계산서 수신 이메일
         db.run(`ALTER TABLE users ADD COLUMN biz_doc TEXT`, () => {});        // 📷 사업자등록증 사본 이미지 URL (가입 시 업로드)
         // 💳 [KICC 서브몰] 가맹점별 MID — 관리자가 KICC 발급 MID를 입력하면 가입완료(결제 가능)
+        db.run(`CREATE TABLE IF NOT EXISTS merchant_apps (user TEXT PRIMARY KEY, status TEXT, data TEXT, note TEXT, consent_at TEXT, consent_ver TEXT, submitted_at TEXT, updated_at TEXT, history TEXT)`);   // 💳 카드결제(KICC) 신청
         db.run(`ALTER TABLE users ADD COLUMN mid TEXT`, () => {});            // KICC가 발급한 가맹점(서브몰) MID
         db.run(`ALTER TABLE users ADD COLUMN mid_issued_at TEXT`, () => {});  // MID 입력(가입완료) 시각
         db.run(`ALTER TABLE users ADD COLUMN review_mailed INTEGER DEFAULT 0`, () => {}); // 📧 KICC 심사 PDF 자동발송 완료 플래그(중복발송 방지)
@@ -2397,7 +2405,7 @@ app.post('/api/admin/change-password', (req, res) => {
 app.post('/api/admin/db-reset', (req, res) => {
     if(!requireAdmin(req,res)) return;
     db.serialize(() => {
-        const tables = ['users', 'friends', 'stores', 'products', 'transactions', 'chats', 'qr_checks', 'transfers', 'deposits', 'withdrawals', 'favorite_stores', 'refund_requests', 'product_orders', 'chat_rooms', 'product_reviews'];
+        const tables = ['users', 'friends', 'stores', 'products', 'transactions', 'chats', 'qr_checks', 'transfers', 'deposits', 'withdrawals', 'favorite_stores', 'refund_requests', 'product_orders', 'chat_rooms', 'product_reviews', 'merchant_apps'];
         tables.forEach(t => db.run(`DROP TABLE IF EXISTS ${t}`));
         initTables(); res.json({ success: true });
     });
@@ -2507,19 +2515,10 @@ app.post('/api/auth/register', (req, res) => {
 
     // 💳 (선택) 카드 비밀번호 4자리 — 실 PG 대비 저장만(현재 미검증). 형식 안 맞으면 저장 안 함.
     const cardPwRaw = _digits(req.body.card_pw || ''); const cardPw = /^\d{4}$/.test(cardPwRaw) ? cardPwRaw : null;
-    // 📷 인증서 이미지(사업자등록증·자격증) — base64(dataURL) → 로컬 디스크 저장, URL만 DB에 기록. 실패/형식오류는 무시(선택 항목).
+    // 📷 인증서 이미지(사업자등록증·자격증) — 비공개 폴더에 저장, 파일 이름만 DB에 기록. 실패/형식오류는 무시(선택 항목).
     const _saveRegDoc = (b64, fname, kind) => {
         if(!b64) return null;
-        try{
-            const buf = Buffer.from(String(b64).replace(/^data:[^,]*,/, ''), 'base64');
-            if(!buf.length) return null;
-            if(buf.length > 20 * 1024 * 1024) return null;   // 20MB 초과 무시
-            let ext = path.extname(String(fname || '')).slice(0, 12).replace(/[^.\w]/g, '').toLowerCase();
-            if(!/^\.(jpe?g|png|webp|gif|bmp|heic|heif|pdf)$/.test(ext)) ext = '.jpg';
-            const safe = 'regdoc_' + kind + '_' + Date.now() + '_' + crypto.randomBytes(6).toString('hex') + ext;
-            fs.writeFileSync(path.join(CHAT_UPLOAD_DIR, safe), buf);
-            return _shareBaseUrl(req) + '/chat-files/' + safe;
-        }catch(e){ console.warn('가입 인증서 저장 실패:', e && e.message); return null; }
+        try{ return _saveRegDocFile(b64, kind); }catch(e){ console.warn('가입 인증서 저장 실패:', e && e.message); return null; }
     };
     const licenseDocUrl = _saveRegDoc(req.body.license_doc_b64, req.body.license_doc_name, 'lic');
     const bizDocUrl = _saveRegDoc(req.body.biz_doc_b64, req.body.biz_doc_name, 'biz');
@@ -2552,13 +2551,14 @@ app.get('/api/admin/pending-users', (req, res) => {
     const ph = reg.map(()=>'?').join(',');
     db.all(`SELECT name, realname, business_type, phone, email, license_no, license_doc, biz_doc,
                    biz_no, biz_company, biz_ceo, biz_addr, biz_industry, biz_item, bank, account,
-                   shipping_address, mid, created_at, review_mailed, approval_status, approval_note
-            FROM users
+                   shipping_address, mid, created_at, review_mailed, approval_status, approval_note,
+                   m.status app_status, m.submitted_at app_submitted_at, m.note app_note
+            FROM users LEFT JOIN merchant_apps m ON m.user = users.name
             WHERE ( (business_type IN (${ph}) AND IFNULL(mid,'')='' AND IFNULL(approval_status,'approved') != 'rejected')
-                    OR approval_status = 'pending' )
-            ORDER BY IFNULL(created_at,'') DESC, name`, reg, (err, rows) => {
+                    OR approval_status = 'pending' OR (m.status IN ('submitted','returned') AND IFNULL(mid,'') IN ('','LEGACY')) )
+            ORDER BY (IFNULL(m.status,'')='submitted') DESC, IFNULL(created_at,'') DESC, name`, reg, (err, rows) => {
         if(err) return res.status(500).json({ error: err.message });
-        res.json(rows || []);
+        res.json((rows || []).map(u => { ['license_doc','biz_doc'].forEach(k => { if (!/^data:image\//.test(u[k] || '')) { const p = _docLocalPath(u[k]); u[k] = p ? path.extname(p) : ''; } }); return u; }));
     });
 });
 
@@ -2610,7 +2610,7 @@ function _ensureKrFont(cb){
 // 업로드 인증서 URL → 서버 로컬 파일 경로(없으면 null). 레거시 data:URL은 호출부에서 처리.
 function _docLocalPath(url){
     if (!url) return null;
-    try { const base = path.basename(String(url).split('?')[0]); if(!/^(regdoc_|att_)/.test(base)) return null; const p = path.join(CHAT_UPLOAD_DIR, base); return fs.existsSync(p) ? p : null; } catch(_){ return null; }
+    try { const base = path.basename(String(url).split('?')[0]); if(!/^(regdoc_|att_)/.test(base)) return null; for (const d of [PRIVATE_DOC_DIR, CHAT_UPLOAD_DIR]) { const p = path.join(d, base); if (fs.existsSync(p)) return p; } return null; } catch(_){ return null; }
 }
 // 📄 회원 1명의 심사 PDF(Buffer) 생성 — 회원정보 표 + 사업자등록증 + 자격증 이미지
 function _buildMemberPdf(u, cb){
@@ -2690,10 +2690,10 @@ function _kiccSendReviewMails(opts, done){
         if (!cfg.to || !cfg.from || !cfg.pass) return done({ ok:false, error:'수신 이메일·발신 계정·앱 비밀번호 설정이 필요합니다.' });
         const ph = KICC_REG_TYPES.map(()=>'?').join(',');
         const onlyNew = opts.onlyNew !== false;
-        const where = `business_type IN (${ph}) AND IFNULL(mid,'')='' AND IFNULL(approval_status,'approved')!='rejected'` + (onlyNew ? ` AND IFNULL(review_mailed,0)=0` : '');
+        const where = `business_type IN (${ph}) AND IFNULL(mid,'')='' AND IFNULL(approval_status,'approved')!='rejected' AND name IN (SELECT user FROM merchant_apps WHERE status='submitted')` + (onlyNew ? ` AND IFNULL(review_mailed,0)=0` : '');
         db.all(`SELECT * FROM users WHERE ${where} ORDER BY IFNULL(created_at,'') ASC LIMIT 50`, KICC_REG_TYPES, (e, rows) => {
             if (e) return done({ ok:false, error:e.message });
-            if (!rows || !rows.length) { _setSetting('kicc_mail_last_sent', new Date().toISOString()); return done({ ok:true, sent:0, note:'발송 대상 없음' }); }
+            if (!rows || !rows.length) { _setSetting('kicc_mail_last_sent', new Date().toISOString()); return done({ ok:true, sent:0, note:'보낼 신청이 없습니다. 가맹점이 [카드결제 신청]을 제출해야 보낼 수 있습니다.' }); }
             const attachments = [], names = []; let i = 0;
             const next = () => {
                 if (i >= rows.length) return finalize();
@@ -2800,6 +2800,159 @@ function _kiccMailSweep(){
 }
 setTimeout(_kiccMailSweep, 90 * 1000);
 setInterval(_kiccMailSweep, 5 * 60 * 1000);
+// ============================================================================================
+// 💳 [카드결제 신청] KICC 접수에 필요한 신청 정보 — users 와 따로 보관해 로그인·회원 조회 응답에 섞이지 않게 한다.
+//   주민등록번호는 받지 않는다(생년월일 6자리만). 서류는 PRIVATE_DOC_DIR 에 두고 본인·관리자만 연다.
+// ============================================================================================
+const MERCHANT_CONSENT_VER = '2026-12-28';
+const MERCHANT_FIELDS = ['kind','corp_no','capital','company','biz_no','open_date','branch_date','industry','item','ceo','ceo_birth','ceo_phone','agent_name','agent_phone','biz_phone','fax','email','zip','addr','addr_detail','url'];
+const MERCHANT_EDITABLE = ['draft','submitted','returned'];   // KICC 접수 뒤에는 가맹점이 고칠 수 없다
+function _bizNoOk(v){
+    const d = _digits(v); if (d.length !== 10 || /^(\d)\1{9}$/.test(d)) return false;
+    const w = [1,3,7,1,3,7,1,3,5]; let s = 0; for (let i = 0; i < 9; i++) s += Number(d[i]) * w[i];
+    s += Math.floor(Number(d[8]) * 5 / 10); return (10 - s % 10) % 10 === Number(d[9]);
+}
+function _ymdOk(v){
+    if (!/^\d{8}$/.test(v)) return false; const y = +v.slice(0,4), m = +v.slice(4,6), d = +v.slice(6,8);
+    const t = new Date(Date.UTC(y, m-1, d)); return y >= 1900 && y <= 2100 && t.getUTCFullYear() === y && t.getUTCMonth() === m-1 && t.getUTCDate() === d;
+}
+// KICC 양식: 주소는 앞 두 글자 시·도 표기로 통일하고 도로명까지와 건물번호를 나눈다
+function _kiccAddr(v){
+    const map = { '서울특별시':'서울','서울시':'서울','부산광역시':'부산','부산시':'부산','대구광역시':'대구','대구시':'대구','인천광역시':'인천','인천시':'인천','광주광역시':'광주','대전광역시':'대전','대전시':'대전','울산광역시':'울산','울산시':'울산','세종특별자치시':'세종','세종시':'세종','경기도':'경기','강원특별자치도':'강원','강원도':'강원','충청북도':'충북','충청남도':'충남','전북특별자치도':'전북','전라북도':'전북','전라남도':'전남','경상북도':'경북','경상남도':'경남','제주특별자치도':'제주','제주도':'제주' };
+    const p = String(v || '').trim().replace(/\s+/g, ' ').split(' '); if (map[p[0]]) p[0] = map[p[0]];
+    const s = p.join(' '), known = Object.values(map).includes(p[0]);
+    const m = s.match(/^(.*\S(?:대로|로|길)) ((?:지하 ?)?\d+(?:-\d+)?(?: .*)?)$/) || s.match(/^(.*\S(?:동|리|가)) ((?:산 ?)?\d+(?:-\d+)?(?: .*)?)$/);
+    return { full: s, known, road: m ? m[1] : '', no: m ? m[2] : '' };
+}
+function _merchantClean(b){
+    const o = {}; MERCHANT_FIELDS.forEach(k => { o[k] = String((b && b[k]) == null ? '' : b[k]).replace(/[\u0000-\u001f<>]/g, ' ').trim().slice(0, k === 'addr' || k === 'addr_detail' || k === 'url' ? 200 : 80); });
+    ['corp_no','capital','biz_no','open_date','branch_date','ceo_birth','ceo_phone','agent_phone','biz_phone','fax','zip'].forEach(k => { o[k] = _digits(o[k]); });
+    if (o.ceo_birth.length > 6) { o.ceo_birth = ''; o._rrn = true; }   // 주민등록번호 전체가 들어오면 저장하지 않는다
+    if (o.kind !== 'corp' && o.kind !== 'personal') o.kind = '';
+    if (o.kind !== 'corp') { o.corp_no = ''; o.capital = ''; }
+    return o;
+}
+function _merchantCheck(o, docs){
+    const e = {}, need = (k, m) => { if (!o[k]) e[k] = m; };
+    need('kind', '개인사업자인지 법인인지 골라 주세요.'); need('company', '상호를 입력해 주세요.'); need('ceo', '대표자명을 입력해 주세요.');
+    need('industry', '업종을 입력해 주세요.'); need('item', '실제로 판매하는 상품을 입력해 주세요.');
+    if (!_bizNoOk(o.biz_no)) e.biz_no = '사업자등록번호 10자리를 다시 확인해 주세요.';
+    const today = _yyyymmdd();
+    if (!_ymdOk(o.open_date) || o.open_date > today) e.open_date = '개업일을 8자리로 입력해 주세요. 예: 20150302';
+    if (o.branch_date && !_ymdOk(o.branch_date)) e.branch_date = '날짜를 8자리로 입력해 주세요.';
+    if (!/^\d{6}$/.test(o.ceo_birth) || !(_ymdOk('19' + o.ceo_birth) || _ymdOk('20' + o.ceo_birth))) e.ceo_birth = '생년월일 6자리만 입력해 주세요. 예: 800315';
+    if (o.kind === 'corp') { if (o.corp_no.length !== 13) e.corp_no = '법인등록번호 13자리를 입력해 주세요.'; if (!Number(o.capital)) e.capital = '자본금을 입력해 주세요.'; }
+    if (!/^01\d{8,9}$/.test(o.ceo_phone)) e.ceo_phone = '전자계약 문자를 받을 휴대폰 번호를 입력해 주세요.';
+    if (o.agent_phone && !/^01\d{8,9}$/.test(o.agent_phone)) e.agent_phone = '대리인 휴대폰 번호를 확인해 주세요.';
+    if (!!o.agent_phone !== !!o.agent_name) e[o.agent_name ? 'agent_phone' : 'agent_name'] = '대리인은 이름과 휴대폰을 함께 입력해 주세요.';
+    if (!/^(0|1)\d{7,11}$/.test(o.biz_phone)) e.biz_phone = '사업장 전화번호를 입력해 주세요.';
+    if (o.fax && !/^\d{8,12}$/.test(o.fax)) e.fax = '팩스 번호를 확인해 주세요.';
+    if (!/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(o.email)) e.email = '이메일을 확인해 주세요.';
+    if (!/^\d{5}$/.test(o.zip)) e.zip = '[주소 찾기]로 우편번호를 채워 주세요.';
+    const a = _kiccAddr(o.addr); if (!a.known || !a.no) e.addr = '[주소 찾기]로 시·도부터 건물번호까지 채워 주세요.';
+    if (o.url && !/^https?:\/\/[^\s]+\.[^\s]+$/i.test(o.url)) e.url = '홈페이지 주소는 https:// 로 시작해야 합니다.';
+    if (!docs || !docs.biz) e.doc_biz = '사업자등록증을 올려 주세요.';
+    return e;
+}
+// 서류는 실제 파일 머리글을 보고 종류를 정한다(확장자만 믿지 않음)
+function _docExt(buf){
+    const h = buf.subarray(0, 12), a = h.toString('latin1');
+    if (h[0] === 0xff && h[1] === 0xd8) return '.jpg'; if (a.startsWith('\x89PNG')) return '.png'; if (a.startsWith('%PDF')) return '.pdf';
+    if (a.startsWith('RIFF') && a.slice(8) === 'WEBP') return '.webp'; if (a.startsWith('GIF8')) return '.gif'; if (a.startsWith('BM')) return '.bmp';
+    if (a.slice(4, 8) === 'ftyp' && /hei|mif|hev/.test(a.slice(8))) return '.heic'; return '';
+}
+function _saveRegDocFile(b64, kind){
+    const buf = Buffer.from(String(b64 || '').replace(/^data:[^,]*,/, ''), 'base64');
+    if (!buf.length) throw new Error('파일이 비어 있습니다.'); if (buf.length > 20 * 1024 * 1024) throw new Error('20MB 이하 파일만 올릴 수 있습니다.');
+    const ext = _docExt(buf); if (!ext) throw new Error('사진(JPG·PNG)이나 PDF만 올릴 수 있습니다.');
+    const name = 'regdoc_' + kind + '_' + Date.now() + '_' + crypto.randomBytes(12).toString('hex') + ext;
+    fs.writeFileSync(path.join(PRIVATE_DOC_DIR, name), buf, { mode: 0o600 }); return name;
+}
+function _dropRegDoc(ref){ const p = _docLocalPath(ref); if (p && path.dirname(p) === PRIVATE_DOC_DIR) { try { fs.unlinkSync(p); } catch (_) {} } }
+const _parseJson = (s, d) => { try { return JSON.parse(s) || d; } catch (_) { return d; } };
+function _merchantRow(name, cb){
+    db.get(`SELECT * FROM users WHERE name=?`, [name], (e, u) => { if (e || !u) return cb(e || new Error('회원을 찾을 수 없음'));
+        db.get(`SELECT * FROM merchant_apps WHERE user=?`, [name], (e2, a) => cb(e2, u, a || null)); });
+}
+function _merchantView(u, a){
+    const saved = a ? _parseJson(a.data, {}) : {};
+    const base = { company:u.biz_company, biz_no:u.biz_no, ceo:u.biz_ceo, industry:u.biz_industry, item:u.biz_item, ceo_phone:_digits(u.phone), email:u.email };
+    const data = {}; MERCHANT_FIELDS.forEach(k => { data[k] = saved[k] !== undefined ? saved[k] : (base[k] || ''); });
+    const docs = { biz: !!_docLocalPath(u.biz_doc), lic: !!_docLocalPath(u.license_doc) }, status = a ? a.status : 'none', hasMid = !!u.mid && u.mid !== 'LEGACY';
+    return { user:u.name, business_type:u.business_type, eligible: !!u.business_type && u.business_type !== 'individual', required: KICC_REG_TYPES.includes(u.business_type) && !u.mid,
+        has_mid:hasMid, status, editable: !hasMid && (status === 'none' || MERCHANT_EDITABLE.includes(status)), data, docs, note: a ? (a.note || '') : '',
+        submitted_at: a ? a.submitted_at : null, consent_at: a ? a.consent_at : null, consent_ver: MERCHANT_CONSENT_VER, errors:_merchantCheck(data, docs), addr:_kiccAddr(data.addr) };
+}
+app.get('/api/merchant/app', (req, res) => {
+    const me = requireUser(req, res); if (!me) return; const who = String(req.query.user || me);
+    if (who !== me && !isAdminName(me)) return res.status(403).json({ error: '본인 신청만 볼 수 있습니다.' });
+    res.set('Cache-Control', 'no-store'); _merchantRow(who, (e, u, a) => e ? res.status(404).json({ error: e.message }) : res.json(_merchantView(u, a)));
+});
+app.post('/api/merchant/app', (req, res) => {
+    const me = requireUser(req, res); if (!me) return; const submit = !!(req.body && req.body.submit);
+    _merchantRow(me, (e, u, a) => {
+        if (e) return res.status(500).json({ error: e.message });
+        const v = _merchantView(u, a);
+        if (!v.eligible) return res.status(400).json({ error: '사업자 회원만 신청할 수 있습니다.' });
+        if (!v.editable) return res.status(409).json({ error: 'KICC에 접수된 뒤에는 고칠 수 없습니다. 관리자에게 문의해 주세요.' });
+        const o = _merchantClean(req.body && req.body.data), rrn = o._rrn; delete o._rrn;
+        const errors = _merchantCheck(o, v.docs); if (rrn) errors.ceo_birth = '주민등록번호는 받지 않습니다. 생년월일 6자리만 입력해 주세요.';
+        const consent = !!(req.body && req.body.consent);
+        if (submit && !consent) errors.consent = 'KICC와 카드사에 신청 정보를 제공하는 데 동의해 주세요.';
+        const ok = submit && !Object.keys(errors).length, now = new Date().toISOString();
+        // 접수한 신청을 고치다 말면 다시 '작성 중'이 되어, 확인이 끝나지 않은 내용이 KICC로 나가지 않는다
+        const status = ok ? 'submitted' : (a && a.status === 'returned' ? 'returned' : 'draft');
+        const hist = a ? _parseJson(a.history, []) : []; if (!a || a.status !== status || ok) hist.push({ at: now, by: me, status });
+        db.run(`INSERT INTO merchant_apps (user,status,data,note,consent_at,consent_ver,submitted_at,updated_at,history) VALUES (?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(user) DO UPDATE SET status=excluded.status, data=excluded.data, note=excluded.note, consent_at=excluded.consent_at, consent_ver=excluded.consent_ver, submitted_at=excluded.submitted_at, updated_at=excluded.updated_at, history=excluded.history`,
+            [me, status, JSON.stringify(o), ok ? '' : (a && a.note) || '', ok ? now : (a && a.consent_at) || null, ok ? MERCHANT_CONSENT_VER : (a && a.consent_ver) || null, ok ? now : (a && a.submitted_at) || null, now, JSON.stringify(hist.slice(-50))], (e2) => {
+            if (e2) return res.status(500).json({ error: e2.message });
+            if (!ok) return res.status(submit ? 422 : 200).json({ success: !submit, status, errors, error: submit ? '빠졌거나 잘못된 항목이 있습니다.' : undefined });
+            // 세금계산서용 사업자 정보는 비어 있던 칸만 채운다
+            const fill = (c) => `${c}=CASE WHEN IFNULL(${c},'')='' THEN ? ELSE ${c} END`;
+            db.run(`UPDATE users SET review_mailed=0, ${['biz_no','biz_company','biz_ceo','biz_addr','biz_industry','biz_item'].map(fill).join(', ')} WHERE name=?`,
+                [o.biz_no, o.company, o.ceo, [o.addr, o.addr_detail].filter(Boolean).join(' '), o.industry, o.item, me], (e3) => e3 ? res.status(500).json({ error: e3.message }) : res.json({ success: true, status, errors: {} }));
+        });
+    });
+});
+app.post('/api/merchant/doc', (req, res) => {
+    const me = requireUser(req, res); if (!me) return; const kind = String((req.body && req.body.kind) || ''), col = { biz:'biz_doc', lic:'license_doc' }[kind];
+    if (!col) return res.status(400).json({ error: '서류 종류가 올바르지 않습니다.' });
+    _merchantRow(me, (e, u, a) => {
+        if (e) return res.status(500).json({ error: e.message }); const v = _merchantView(u, a);
+        if (!v.eligible) return res.status(400).json({ error: '사업자 회원만 신청할 수 있습니다.' });
+        if (!v.editable) return res.status(409).json({ error: 'KICC에 접수된 뒤에는 고칠 수 없습니다. 관리자에게 문의해 주세요.' });
+        let name; try { name = _saveRegDocFile(req.body.b64, kind); } catch (x) { return res.status(400).json({ error: x.message }); }
+        db.run(`UPDATE users SET ${col}=?, review_mailed=0 WHERE name=?`, [name, me], (e2) => {
+            if (e2) { _dropRegDoc(name); return res.status(500).json({ error: e2.message }); }
+            _dropRegDoc(u[col]); res.json({ success: true });
+        });
+    });
+});
+app.get('/api/merchant/doc/:user/:kind', (req, res) => {
+    const who = String(req.params.user), me = requireSelfOrAdmin(req, res, who); if (!me) return; const col = { biz:'biz_doc', lic:'license_doc' }[req.params.kind];
+    if (!col) return res.status(404).json({ error: '서류가 없습니다.' });
+    db.get(`SELECT ${col} ref FROM users WHERE name=?`, [who], (e, r) => {
+        const p = r && _docLocalPath(r.ref); if (e || !p) return res.status(404).json({ error: '서류가 없습니다.' });
+        if (me !== who) console.log('📄 서류 열람', me, '→', who, req.params.kind);
+        res.set({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Disposition': 'inline' }); res.type(path.extname(p)); res.send(fs.readFileSync(p));
+    });
+});
+// 관리자: 보완 요청 — 가맹점이 이유를 보고 다시 제출한다
+app.post('/api/admin/merchant-return', (req, res) => {
+    const me = requireAdmin(req, res); if (!me) return; const name = String((req.body && req.body.name) || ''), note = String((req.body && req.body.note) || '').trim().slice(0, 500);
+    if (!note) return res.status(400).json({ error: '무엇을 고쳐야 하는지 적어 주세요.' });
+    db.get(`SELECT status, history FROM merchant_apps WHERE user=?`, [name], (e, a) => {
+        if (e || !a) return res.status(404).json({ error: '신청이 없습니다.' }); if (a.status !== 'submitted') return res.status(409).json({ error: '제출된 신청만 돌려보낼 수 있습니다.' });
+        const now = new Date().toISOString(), h = _parseJson(a.history, []); h.push({ at: now, by: me, status: 'returned', note });
+        db.run(`UPDATE merchant_apps SET status='returned', note=?, updated_at=?, history=? WHERE user=?`, [note, now, JSON.stringify(h.slice(-50)), name], (e2) => {
+            if (e2) return res.status(500).json({ error: e2.message });
+            try { sendPushToUser(name, { title: '카드결제 신청 보완 요청', body: note, tag: 'merchant-app' }); } catch (_) {}
+            res.json({ success: true });
+        });
+    });
+});
+
 // 💳 판매자(가맹점) MID 게이트 — 규제업종 판매자가 MID 미발급이면 결제 차단 메시지 반환(없으면 null)
 function _requireSellerMid(seller, cb){
     if (!seller) return cb(null);
@@ -3337,6 +3490,7 @@ app.post('/api/account/withdraw', (req, res) => {
     });
 });
 function _doWithdrawAccount(me, res) {
+    db.get(`SELECT biz_doc, license_doc FROM users WHERE name = ?`, [me], (e, r) => { if (r) { _dropRegDoc(r.biz_doc); _dropRegDoc(r.license_doc); } db.run(`DELETE FROM merchant_apps WHERE user = ?`, [me]); });   // 심사 서류·신청 정보 삭제
     const LEAVE_MSG = '🚪 상대방이 대화방을 퇴장하셨습니다.';
     const now = new Date().toLocaleString('ko-KR'); const iso = new Date().toISOString();
     // 1) 내가 속한 활성 대화방 수집(개인방 room_msg_ + 주문방 chat_rooms)
