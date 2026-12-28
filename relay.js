@@ -1023,7 +1023,9 @@ function initTables() {
         db.run(`ALTER TABLE users ADD COLUMN biz_doc TEXT`, () => {});        // 📷 사업자등록증 사본 이미지 URL (가입 시 업로드)
         // 💳 [KICC 서브몰] 가맹점별 MID — 관리자가 KICC 발급 MID를 입력하면 가입완료(결제 가능)
         db.run(`PRAGMA secure_delete = ON`);   // 지운 값이 DB 파일에 남지 않게
-        db.run(`CREATE TABLE IF NOT EXISTS merchant_apps (user TEXT PRIMARY KEY, status TEXT, data TEXT, note TEXT, consent_at TEXT, consent_ver TEXT, submitted_at TEXT, updated_at TEXT, history TEXT, rrn_enc TEXT)`);   // 💳 카드결제(KICC) 신청
+        db.run(`CREATE TABLE IF NOT EXISTS merchant_apps (user TEXT PRIMARY KEY, status TEXT, data TEXT, note TEXT, consent_at TEXT, consent_ver TEXT, submitted_at TEXT, updated_at TEXT, history TEXT, rrn_enc TEXT, filed_at TEXT)`);
+        db.run(`ALTER TABLE merchant_apps ADD COLUMN filed_at TEXT`, () => {});
+        db.run(`CREATE TABLE IF NOT EXISTS kicc_batches (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, by TEXT, users TEXT, recipients TEXT, status TEXT, note TEXT)`);   // 💳 카드결제(KICC) 신청
         db.run(`ALTER TABLE merchant_apps ADD COLUMN rrn_enc TEXT`, () => {});   // 대표자 주민등록번호(암호문)
         db.run(`ALTER TABLE users ADD COLUMN mid TEXT`, () => {});            // KICC가 발급한 가맹점(서브몰) MID
         db.run(`ALTER TABLE users ADD COLUMN mid_issued_at TEXT`, () => {});  // MID 입력(가입완료) 시각
@@ -2422,7 +2424,7 @@ app.post('/api/admin/change-password', (req, res) => {
 app.post('/api/admin/db-reset', (req, res) => {
     if(!requireAdmin(req,res)) return;
     db.serialize(() => {
-        const tables = ['users', 'friends', 'stores', 'products', 'transactions', 'chats', 'qr_checks', 'transfers', 'deposits', 'withdrawals', 'favorite_stores', 'refund_requests', 'product_orders', 'chat_rooms', 'product_reviews', 'merchant_apps'];
+        const tables = ['users', 'friends', 'stores', 'products', 'transactions', 'chats', 'qr_checks', 'transfers', 'deposits', 'withdrawals', 'favorite_stores', 'refund_requests', 'product_orders', 'chat_rooms', 'product_reviews', 'merchant_apps', 'kicc_batches'];
         tables.forEach(t => db.run(`DROP TABLE IF EXISTS ${t}`));
         initTables(); res.json({ success: true });
     });
@@ -2572,7 +2574,7 @@ app.get('/api/admin/pending-users', (req, res) => {
                    m.status app_status, m.submitted_at app_submitted_at, m.note app_note
             FROM users LEFT JOIN merchant_apps m ON m.user = users.name
             WHERE ( (business_type IN (${ph}) AND IFNULL(mid,'')='' AND IFNULL(approval_status,'approved') != 'rejected')
-                    OR approval_status = 'pending' OR (m.status IN ('submitted','returned') AND IFNULL(mid,'') IN ('','LEGACY')) )
+                    OR approval_status = 'pending' OR (m.status IN ('submitted','returned','filing','filed') AND IFNULL(mid,'') IN ('','LEGACY')) )
             ORDER BY (IFNULL(m.status,'')='submitted') DESC, IFNULL(created_at,'') DESC, name`, reg, (err, rows) => {
         if(err) return res.status(500).json({ error: err.message });
         res.json((rows || []).map(u => { ['license_doc','biz_doc'].forEach(k => { if (!/^data:image\//.test(u[k] || '')) { const p = _docLocalPath(u[k]); u[k] = p ? path.extname(p) : ''; } }); return u; }));
@@ -2683,61 +2685,6 @@ function _buildMemberPdf(u, cb){
         } catch(e){ cb(e); }
     });
 }
-// 📧 자동 심사메일 설정 로드(env 우선)
-function _kiccMailCfg(cb){
-    db.all(`SELECT key,value FROM settings WHERE key LIKE 'kicc_mail_%'`, [], (e, rows) => {
-        const m = {}; (rows||[]).forEach(r => m[r.key] = r.value);
-        cb({
-            enabled: String(m.kicc_mail_enabled||'0')==='1',
-            intervalMin: Math.max(5, Number(m.kicc_mail_interval_min)||60),
-            to: String(m.kicc_mail_to||'').trim(),
-            from: String(process.env.KICC_MAIL_FROM || m.kicc_mail_from || '').trim(),
-            pass: String(process.env.KICC_MAIL_PASS || m.kicc_mail_pass || ''),
-            host: String(m.kicc_mail_host||'smtp.gmail.com').trim(),
-            port: Number(m.kicc_mail_port)||465,
-            lastSent: String(m.kicc_mail_last_sent||'').trim(),
-        });
-    });
-}
-// 📧 심사 PDF 발송 — 규제업종 & MID미발급 대상. manual=true: 주기 무시 즉시, onlyNew=false: 전체 재발송
-function _kiccSendReviewMails(opts, done){
-    opts = opts || {}; done = done || function(){};
-    if (!nodemailer || !PDFDocument) return done({ ok:false, error:'서버에 nodemailer/pdfkit 미설치' });
-    _kiccMailCfg((cfg) => {
-        if (!opts.manual && !cfg.enabled) return done({ ok:false, skipped:'disabled' });
-        if (!cfg.to || !cfg.from || !cfg.pass) return done({ ok:false, error:'수신 이메일·발신 계정·앱 비밀번호 설정이 필요합니다.' });
-        const ph = KICC_REG_TYPES.map(()=>'?').join(',');
-        const onlyNew = opts.onlyNew !== false;
-        const where = `business_type IN (${ph}) AND IFNULL(mid,'')='' AND IFNULL(approval_status,'approved')!='rejected' AND name IN (SELECT user FROM merchant_apps WHERE status='submitted')` + (onlyNew ? ` AND IFNULL(review_mailed,0)=0` : '');
-        db.all(`SELECT * FROM users WHERE ${where} ORDER BY IFNULL(created_at,'') ASC LIMIT 50`, KICC_REG_TYPES, (e, rows) => {
-            if (e) return done({ ok:false, error:e.message });
-            if (!rows || !rows.length) { _setSetting('kicc_mail_last_sent', new Date().toISOString()); return done({ ok:true, sent:0, note:'보낼 신청이 없습니다. 가맹점이 [카드결제 신청]을 제출해야 보낼 수 있습니다.' }); }
-            const attachments = [], names = []; let i = 0;
-            const next = () => {
-                if (i >= rows.length) return finalize();
-                const u = rows[i++];
-                _buildMemberPdf(u, (pe, buf) => { if (!pe && buf) { attachments.push({ filename:'심사_'+u.name+'.pdf', content: buf }); names.push(u.name); } next(); });
-            };
-            const finalize = () => {
-                if (!attachments.length) return done({ ok:false, error:'PDF 생성 실패(폰트/라이브러리 확인)' });
-                const transporter = nodemailer.createTransport({ host: cfg.host, port: cfg.port, secure: cfg.port===465, auth:{ user: cfg.from, pass: cfg.pass } });
-                transporter.sendMail({
-                    from: cfg.from, to: cfg.to,
-                    subject: '[오름앤파트너스] 신규 가맹점 심사 요청 '+names.length+'건 ('+new Date().toLocaleDateString('ko-KR')+')',
-                    text: '신규 가입 가맹점 '+names.length+'건의 심사 정보를 첨부합니다.\n\n대상: '+names.join(', ')+'\n\n각 PDF에 회원정보·사업자등록증·자격증이 포함되어 있습니다. 심사 후 MID를 회신해 주세요.',
-                    attachments,
-                }).then(() => {
-                    const qs = names.map(()=>'?').join(',');
-                    db.run(`UPDATE users SET review_mailed=1 WHERE name IN (${qs})`, names);
-                    _setSetting('kicc_mail_last_sent', new Date().toISOString());
-                    console.log('📧 KICC 심사메일 발송', names.length, '건 →', cfg.to);
-                    done({ ok:true, sent: names.length, names });
-                }).catch(err => { console.warn('KICC 심사메일 발송 실패:', err && err.message); done({ ok:false, error:(err&&err.message)||'메일 발송 실패(계정/앱 비밀번호 확인)' }); });
-            };
-            next();
-        });
-    });
-}
 // 💳 Admin: MID 입력 → 가입완료(결제 가능). mid 빈 값이면 해제.
 app.post('/api/admin/set-mid', (req, res) => {
     if(!requireAdmin(req,res)) return;
@@ -2767,63 +2714,11 @@ app.get('/api/admin/member-pdf/:name', (req, res) => {
         });
     });
 });
-// 📧 Admin: 자동 심사메일 설정 조회(비밀번호는 설정여부만 노출)
-app.get('/api/admin/kicc-mail-config', (req, res) => {
-    if(!requireAdmin(req,res)) return;
-    db.all(`SELECT key,value FROM settings WHERE key LIKE 'kicc_mail_%'`, [], (e, rows) => {
-        if(e) return res.status(500).json({ error:e.message });
-        const m = {}; (rows||[]).forEach(r => m[r.key]=r.value);
-        res.json({
-            enabled: String(m.kicc_mail_enabled||'0')==='1',
-            interval_min: Number(m.kicc_mail_interval_min)||60,
-            to: m.kicc_mail_to||'',
-            from: String(process.env.KICC_MAIL_FROM||m.kicc_mail_from||''),
-            host: m.kicc_mail_host||'smtp.gmail.com',
-            port: Number(m.kicc_mail_port)||465,
-            pass_set: !!(process.env.KICC_MAIL_PASS || m.kicc_mail_pass),
-            pass_env: !!process.env.KICC_MAIL_PASS,
-            last_sent: m.kicc_mail_last_sent||'',
-            pdfkit: !!PDFDocument, nodemailer: !!nodemailer
-        });
-    });
-});
-// 📧 Admin: 자동 심사메일 설정 저장
-app.post('/api/admin/kicc-mail-config', (req, res) => {
-    if(!requireAdmin(req,res)) return;
-    const b = req.body || {};
-    if(b.enabled!==undefined) _setSetting('kicc_mail_enabled', b.enabled?'1':'0');
-    if(b.interval_min!==undefined) _setSetting('kicc_mail_interval_min', String(Math.max(5, Number(b.interval_min)||60)));
-    if(b.to!==undefined) _setSetting('kicc_mail_to', String(b.to||'').trim());
-    if(b.from!==undefined) _setSetting('kicc_mail_from', String(b.from||'').trim());
-    if(b.host!==undefined) _setSetting('kicc_mail_host', String(b.host||'smtp.gmail.com').trim());
-    if(b.port!==undefined) _setSetting('kicc_mail_port', String(Number(b.port)||465));
-    if(b.pass) _setSetting('kicc_mail_pass', String(b.pass));   // 빈 값이면 기존 유지
-    res.json({ success:true });
-});
-// 📧 Admin: 지금 발송(수동). all=true면 전체 재발송(미발송만이 아님)
-app.post('/api/admin/kicc-mail-send-now', (req, res) => {
-    if(!requireAdmin(req,res)) return;
-    _kiccSendReviewMails({ manual:true, onlyNew: !(req.body && req.body.all) }, (r) => res.json(r));
-});
-// ⏱ 심사메일 자동 발송 스케줄러 — 5분마다 체크, 설정 간격 경과 시 발송
-function _kiccMailSweep(){
-    try {
-        if (!nodemailer || !PDFDocument) return;
-        _kiccMailCfg((cfg) => {
-            if (!cfg.enabled || !cfg.to || !cfg.from || !cfg.pass) return;
-            const last = cfg.lastSent ? Date.parse(cfg.lastSent) : 0;
-            if (Date.now() - (last||0) < cfg.intervalMin * 60 * 1000) return;
-            _kiccSendReviewMails({ manual:false }, () => {});
-        });
-    } catch(_){}
-}
-setTimeout(_kiccMailSweep, 90 * 1000);
-setInterval(_kiccMailSweep, 5 * 60 * 1000);
 // ============================================================================================
 // 💳 [카드결제 신청] KICC 접수에 필요한 신청 정보 — users 와 따로 보관해 로그인·회원 조회 응답에 섞이지 않게 한다.
 //   대표자 주민등록번호는 제출할 때만 받아 암호화해 두고(열쇠는 DB 밖), 화면에는 앞 6자리만 보인다. MID 발급·반려·탈퇴 때 지운다. 서류는 PRIVATE_DOC_DIR 에 두고 본인·관리자만 연다.
 // ============================================================================================
-const MERCHANT_CONSENT_VER = '2026-12-28.2';
+const MERCHANT_CONSENT_VER = '2026-12-28.3';
 const MERCHANT_FIELDS = ['kind','corp_no','capital','company','biz_no','open_date','branch_date','industry','item','ceo','ceo_birth','ceo_phone','agent_name','agent_phone','biz_phone','fax','email','zip','addr','addr_detail','url'];
 const MERCHANT_EDITABLE = ['draft','submitted','returned'];   // KICC 접수 뒤에는 가맹점이 고칠 수 없다
 function _bizNoOk(v){
@@ -2994,6 +2889,216 @@ app.post('/api/admin/merchant-return', (req, res) => {
     });
 });
 
+// ============================================================================================
+// 📮 [KICC 접수] 취합본·카드사 심사요청서(엑셀)·결제경로(PPT)를 만들어 KICC에 메일로 접수한다.
+//   관리자가 [KICC에 접수]를 눌러야만 나간다(자동 발송 없음). 양식에는 생년월일 6자리만 들어가고 주민등록번호 13자리는 넣지 않는다.
+// ============================================================================================
+const KICC_TO_DEFAULT = 'ebiz_cs@kicc.co.kr; syhwang@kicc.co.kr', KICC_SENDER = '오름앤파트너스', KICC_SITE = 'https://earth.rayaox.com';
+const KICC_MAIL_MAX = 16 * 1024 * 1024;   // 첨부 합계(메일로 바꾸면 1.37배) — 넘으면 가맹점 단위로 나눠 보낸다
+const KICC_SHOT_DIR = path.join(PRIVATE_DOC_DIR, 'kicc_shots');
+const KICC_SLOTS = [['login','로그인','아이디 : {ID} / 비밀번호 : {PW}',1],['product','상품 화면','주문할 상품을 선택합니다.',1],['order','주문서와 결제수단','내용을 입력하고 “신용카드”를 선택합니다.',1],['cart','장바구니','장바구니에서 상품을 고르고 “주문하기”를 누릅니다.',0],['pay','결제하기','주문 내용을 확인하고 “결제하기”를 누릅니다.',1],['pg1','결제창 1','카드사를 선택합니다.',1],['pg2','결제창 2','카드 정보를 입력하고 결제를 마칩니다.',1]];
+
+// ---- ZIP(엑셀·PPT·묶음 내려받기 공용)
+const _crcTab = (() => { const t = new Uint32Array(256); for (let i = 0; i < 256; i++) { let c = i; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[i] = c >>> 0; } return t; })();
+function _crc32(b){ let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = _crcTab[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+function _zipFiles(files){
+    const out = [], dir = []; let off = 0; const n = new Date(Date.now() + 9 * 3600e3), dt = ((n.getUTCFullYear() - 1980) << 9 | (n.getUTCMonth() + 1) << 5 | n.getUTCDate()) & 0xffff, tm = n.getUTCHours() << 11 | n.getUTCMinutes() << 5 | n.getUTCSeconds() >> 1;
+    for (const f of files) {
+        const name = Buffer.from(f.name, 'utf8'), raw = Buffer.isBuffer(f.buf) ? f.buf : Buffer.from(f.buf, 'utf8'), stored = /\.(jpe?g|png|zip|xlsx|pptx)$/i.test(f.name), z = stored ? raw : zlib.deflateRawSync(raw), crc = _crc32(raw);
+        const h = Buffer.alloc(30); h.writeUInt32LE(0x04034b50, 0); h.writeUInt16LE(20, 4); h.writeUInt16LE(0x800, 6); h.writeUInt16LE(stored ? 0 : 8, 8); h.writeUInt16LE(tm, 10); h.writeUInt16LE(dt, 12); h.writeUInt32LE(crc, 14); h.writeUInt32LE(z.length, 18); h.writeUInt32LE(raw.length, 22); h.writeUInt16LE(name.length, 26);
+        const c = Buffer.alloc(46); c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(20, 4); h.copy(c, 6, 4, 30); c.writeUInt32LE(off, 42); dir.push(c, name); out.push(h, name, z); off += 30 + name.length + z.length;
+    }
+    const d = Buffer.concat(dir), e = Buffer.alloc(22); e.writeUInt32LE(0x06054b50, 0); e.writeUInt16LE(files.length, 8); e.writeUInt16LE(files.length, 10); e.writeUInt32LE(d.length, 12); e.writeUInt32LE(off, 16);
+    return Buffer.concat([...out, d, e]);
+}
+const _x = (s) => String(s == null ? '' : s).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, '').replace(/[&<>"]/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]));
+const _XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n', _RNS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships', _PKG = 'http://schemas.openxmlformats.org/package/2006/';
+const _rels = (a) => _XML + `<Relationships xmlns="${_PKG}relationships">` + a.map(([id, t, to]) => `<Relationship Id="${id}" Type="${_RNS}/${t}" Target="${to}"/>`).join('') + '</Relationships>';
+const _ctypes = (a) => _XML + `<Types xmlns="${_PKG}content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="jpg" ContentType="image/jpeg"/><Default Extension="png" ContentType="image/png"/>` + a.map(([p, t]) => `<Override PartName="${p}" ContentType="application/vnd.openxmlformats-officedocument.${t}+xml"/>`).join('') + '</Types>';
+// JPG·PNG만 문서에 넣을 수 있다
+function _imgInfo(b){
+    if (!b || b.length < 24) return null; if (b.readUInt32BE(0) === 0x89504e47) return { ext:'png', w:b.readUInt32BE(16), h:b.readUInt32BE(20) };
+    if (b[0] !== 0xff || b[1] !== 0xd8) return null; let i = 2;
+    while (i + 9 < b.length) { if (b[i] !== 0xff) { i++; continue; } const m = b[i+1]; if (m === 0xff) { i++; continue; } if (m >= 0xc0 && m <= 0xcf && ![0xc4,0xc8,0xcc].includes(m)) return { ext:'jpg', h:b.readUInt16BE(i+5), w:b.readUInt16BE(i+7) }; if (m === 1 || (m >= 0xd0 && m <= 0xd8)) { i += 2; continue; } i += 2 + b.readUInt16BE(i+2); }
+    return null;
+}
+// ---- 엑셀. 칸 = [값, 모양]. 모양: 0 기본 1 KICC 제목 2 제휴사 제목 3 본문 4 필수 제목 5 일반 제목 6 설명 7 위 구분줄 8 숫자
+const _colName = (i) => { let s = ''; for (i++; i; i = Math.floor((i - 1) / 26)) s = String.fromCharCode(65 + (i - 1) % 26) + s; return s; };
+function _xlsx(sheets){
+    const f = [], ov = [['/xl/workbook.xml', 'spreadsheetml.sheet.main'], ['/xl/styles.xml', 'spreadsheetml.styles']];
+    const font = (sz, extra) => `<font>${extra || ''}<sz val="${sz}"/><name val="맑은 고딕"/></font>`, fill = (c) => `<fill><patternFill patternType="solid"><fgColor rgb="${c}"/><bgColor indexed="64"/></patternFill></fill>`, side = ['left','right','top','bottom'].map(k => `<${k} style="thin"><color auto="1"/></${k}>`).join('');
+    const xf = (fo, fi, bo, nf, al) => `<xf numFmtId="${nf}" fontId="${fo}" fillId="${fi}" borderId="${bo}" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyNumberFormat="1" applyAlignment="1"><alignment vertical="center" ${al}/></xf>`, C = 'horizontal="center"', CW = C + ' wrapText="1"';
+    const styles = _XML + `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="4">${font(11)}${font(10, '<b/>')}${font(10, '<b/><color rgb="FFFFFFFF"/>').replace(/(<color[^>]*>)(<sz[^>]*>)/, '$2$1')}${font(10)}</fonts><fills count="6"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>${fill('FFFFC000')}${fill('FFC00000')}${fill('FFFFFF00')}${fill('FFD9D9D9')}</fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border>${side}<diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="9">`
+        + xf(0,0,0,0,'') + xf(1,2,1,0,CW) + xf(2,3,1,0,CW) + xf(3,0,1,49,C) + xf(1,4,1,0,CW) + xf(1,5,1,0,CW) + xf(3,0,0,0,'wrapText="1"') + xf(1,0,0,0,C) + xf(3,0,1,1,C) + '</cellXfs></styleSheet>';
+    sheets.forEach((s, si) => {
+        const n = si + 1; ov.push([`/xl/worksheets/sheet${n}.xml`, 'spreadsheetml.worksheet']);
+        const rows = s.rows.map((r, ri) => r && r.length ? `<row r="${ri+1}"${s.heights && s.heights[ri] ? ` ht="${s.heights[ri]}" customHeight="1"` : ''}>` + r.map((c, ci) => { if (!c) return ''; const at = `r="${_colName(ci)}${ri+1}" s="${c[1] || 0}"`; return c[0] === '' || c[0] == null ? `<c ${at}/>` : typeof c[0] === 'number' ? `<c ${at}><v>${c[0]}</v></c>` : `<c ${at} t="inlineStr"><is><t xml:space="preserve">${_x(c[0])}</t></is></c>`; }).join('') + '</row>' : '').join('');
+        f.push({ name:`xl/worksheets/sheet${n}.xml`, buf:_XML + `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="${_RNS}"><sheetViews><sheetView workbookViewId="0"${si ? '' : ' tabSelected="1"'}>${s.freeze ? `<pane xSplit="${s.freeze[0]}" ySplit="${s.freeze[1]}" topLeftCell="${_colName(s.freeze[0])}${s.freeze[1]+1}" activePane="bottomRight" state="frozen"/>` : ''}</sheetView></sheetViews><sheetFormatPr defaultRowHeight="16.5"/>${s.cols ? '<cols>' + s.cols.map((w, i) => `<col min="${i+1}" max="${i+1}" width="${w}" customWidth="1"/>`).join('') + '</cols>' : ''}<sheetData>${rows}</sheetData>${s.merges ? `<mergeCells count="${s.merges.length}">${s.merges.map(m => `<mergeCell ref="${m}"/>`).join('')}</mergeCells>` : ''}${s.image ? '<drawing r:id="rId1"/>' : ''}</worksheet>` });
+        if (s.image) { const im = s.image, k = Math.min(753 / im.w, 1064 / im.h), cx = Math.round(im.w * k * 9525), cy = Math.round(im.h * k * 9525); ov.push([`/xl/drawings/drawing${n}.xml`, 'drawing']);
+            f.push({ name:`xl/worksheets/_rels/sheet${n}.xml.rels`, buf:_rels([['rId1','drawing',`../drawings/drawing${n}.xml`]]) }, { name:`xl/drawings/_rels/drawing${n}.xml.rels`, buf:_rels([['rId1','image',`../media/image${n}.${im.ext}`]]) }, { name:`xl/media/image${n}.${im.ext}`, buf:im.buf },
+                { name:`xl/drawings/drawing${n}.xml`, buf:_XML + `<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><xdr:oneCellAnchor><xdr:from><xdr:col>0</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="${cx}" cy="${cy}"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="2" name="사업자등록증"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip xmlns:r="${_RNS}" r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:oneCellAnchor></xdr:wsDr>` }); }
+    });
+    return _zipFiles([{ name:'[Content_Types].xml', buf:_ctypes(ov) }, { name:'_rels/.rels', buf:_rels([['rId1','officeDocument','xl/workbook.xml']]) },
+        { name:'xl/workbook.xml', buf:_XML + `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="${_RNS}"><sheets>${sheets.map((s, i) => `<sheet name="${_x(s.name)}" sheetId="${i+1}" r:id="rId${i+1}"/>`).join('')}</sheets></workbook>` },
+        { name:'xl/_rels/workbook.xml.rels', buf:_rels([...sheets.map((s, i) => [`rId${i+1}`, 'worksheet', `worksheets/sheet${i+1}.xml`]), [`rId${sheets.length+1}`, 'styles', 'styles.xml']]) }, { name:'xl/styles.xml', buf:styles }, ...f]);
+}
+const _telFmt = (v) => { const d = _digits(v); let m; if ((m = d.match(/^(02)(\d{3,4})(\d{4})$/)) || (m = d.match(/^(0\d{2})(\d{3,4})(\d{4})$/)) || (m = d.match(/^(050\d)(\d{3,4})(\d{4})$/))) return m.slice(1).join('-'); return (m = d.match(/^(1\d{3})(\d{4})$/)) ? m.slice(1).join('-') : d; };
+const _bizFmt = (v) => { const d = _digits(v); return d.length === 10 ? d.slice(0,3) + '-' + d.slice(3,5) + '-' + d.slice(5) : d; };
+const _storeUrl = (id) => KICC_SITE + '/store/' + encodeURIComponent(id);
+// 취합본 — KICC가 채우는 B~K는 비워 둔다
+function _kiccSummaryXlsx(list){
+    const K = ['심사여부','전자계약\n여부','MID/TID\n발급여부','신청일자','SMS발송일자','SMS재발송\n(가맹점요청)','비고','영중소구분\n(22년 상)','영중소구분\n(22년 하)','영중소구분\n(23년 상)'], P = ['구분\n(개인/법인)','법인번호','자본금\n(법인필수)','사업자명\n(사업자등록증상 명칭)','사업자번호','개업년월일\n(8자리숫자)','지점오픈일\n(8자리숫자)','업종\n(사업자등록증상/교육관련기입)','대표자명','대표자\n생년월일','대표자핸드폰번호','대리인핸드폰번호','사업장전화번호','e-mail주소','우편번호','사업자등록증상 주소지 [앞]\n(필히 결제경로에도 동일한 주소지 등록)','사업자등록증상 주소지 [뒤]\n(필히 결제경로에도 동일한 주소지 등록)','비고','추진서'];
+    const rows = [[null, ...K.map((_, i) => [i < 8 ? 'KICC기입' : '', 7]), ...P.map((_, i) => [i < 18 ? '제휴사기입' : '', 7])], [['NO', 1], ...K.map(v => [v, 1]), ...P.map(v => [v, 2])]];
+    list.forEach((m, i) => { const d = m.data, corp = d.kind === 'corp', t = (v) => [v || '', 3];
+        rows.push([[i + 1, 8], ...K.map(() => ['', 3]), t(corp ? '법인' : '개인'), t(corp ? d.corp_no.slice(0,6) + '-' + d.corp_no.slice(6) : ''), corp ? [Number(d.capital), 8] : ['', 3], t(d.company), [Number(d.biz_no), 8], t(d.open_date), t(d.branch_date || d.open_date), t(d.industry), t(d.ceo), t(d.ceo_birth), t(d.ceo_phone), t(d.agent_phone), t(d.biz_phone), t(d.email), t(d.zip), t(m.addr.full), t(d.addr_detail), t(d.agent_name ? '대리인: ' + d.agent_name : ''), t('')]); });
+    return _xlsx([{ name:'취합본', cols:[7,11,10,13,16,15,12,30,11,11,11,11,16,14,35,18,17,17,31,13,15,20,18,20,30,11,42,46,20,9], heights:[18,40], freeze:[4,2], rows }]);
+}
+// 카드사 심사요청서 — 노란 칸이 필수
+function _kiccReviewXlsx(m, cfg){
+    const d = m.data, H = [['사업자번호',1],['ID'],['상호',1],['요청사항',1],['업종선택'],['업종',1],['대표자',1],['생년월일',1],['서비스종류'],['우편번호',1],['주소(도로명까지)',1],['주소(건물번호/번지)',1],['전화번호',1],['핸드폰'],['이메일'],['FAX번호',1],['도메인',1],['대표자우편번호'],['주소앞'],['주소뒤'],['테스트ID'],['테스트PW']];
+    const t = (v) => [v || '', 3], tel = _telFmt(d.biz_phone);
+    const row = [[Number(d.biz_no), 8], t(''), t(d.company), t('심사진행'), t(''), t(d.item), t(d.ceo), t(d.ceo_birth), t(''), t(d.zip), t(m.addr.road), t([m.addr.no, d.addr_detail].filter(Boolean).join(', ')), t(tel), t(_telFmt(d.ceo_phone)), t(d.email), t(_telFmt(d.fax) || tel), t(m.store ? _storeUrl(m.store.id) : ''), t(''), t(''), t(''), t(cfg.testId), t(cfg.testPw)];
+    const biz = m.bizBuf && _imgInfo(m.bizBuf);
+    return _xlsx([{ name:'신규심사요청양식', cols:[14,6,24,10,9,22,11,11,10,10,28,24,15,15,24,15,46,14,14,14,12,12], heights:[20,20], rows:[H.map(h => [h[0], h[1] ? 4 : 5]), row] },
+        { name:'사업자등록증', rows: biz ? [] : [[['사업자등록증은 메일에 파일로 따로 첨부했습니다.', 6]]], cols: biz ? null : [60], image: biz ? { ...biz, buf:m.bizBuf } : null }]);
+}
+// ---- 결제경로 PPT(16:9)
+const _PA = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="' + _RNS + '" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"', _TREE = '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>';
+function _pptx(slides){
+    const U = 12700, W = 960, H = 540, f = [], ov = [['/ppt/presentation.xml','presentationml.presentation.main'],['/ppt/slideMasters/slideMaster1.xml','presentationml.slideMaster'],['/ppt/slideLayouts/slideLayout1.xml','presentationml.slideLayout'],['/ppt/theme/theme1.xml','theme']];
+    const box = (id, x, y, w, h, txt, sz, o) => `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="글 ${id}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="${x*U}" y="${y*U}"/><a:ext cx="${w*U}" cy="${h*U}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr><p:txBody><a:bodyPr wrap="square" lIns="0" tIns="0" rIns="0" bIns="0" anchor="${o && o.mid ? 'ctr' : 't'}"/><a:lstStyle/>${String(txt).split('\n').map(l => `<a:p><a:pPr algn="${o && o.mid ? 'ctr' : 'l'}"/><a:r><a:rPr lang="ko-KR" sz="${sz*100}"${o && o.b ? ' b="1"' : ''}><a:solidFill><a:srgbClr val="${(o && o.c) || '222222'}"/></a:solidFill><a:latin typeface="맑은 고딕"/><a:ea typeface="맑은 고딕"/></a:rPr><a:t>${_x(l)}</a:t></a:r></a:p>`).join('')}</p:txBody></p:sp>`;
+    slides.forEach((s, i) => {
+        const n = i + 1; let body = ''; const rel = [['rId1','slideLayout','../slideLayouts/slideLayout1.xml']];
+        if (s.cover) body = box(2, 80, 190, 800, 70, s.title, 36, { mid:1, b:1 }) + box(3, 80, 280, 800, 30, s.text, 18, { mid:1, c:'666666' });
+        else { body = box(2, 40, 22, 880, 30, `${i}. ${s.title}`, 20, { b:1 }) + box(3, 40, 54, 880, 24, s.text, 14, { c:'444444' });
+            if (s.img) { const k = Math.min(880 / s.img.w, 430 / s.img.h), w = s.img.w * k, h = s.img.h * k, x = (W - w) / 2, y = 90 + (430 - h) / 2; rel.push(['rId2','image',`../media/image${n}.${s.img.ext}`]); f.push({ name:`ppt/media/image${n}.${s.img.ext}`, buf:s.img.buf });
+                body += `<p:pic><p:nvPicPr><p:cNvPr id="4" name="${_x(s.title)}" descr="${_x(s.title)}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId2"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="${Math.round(x*U)}" y="${Math.round(y*U)}"/><a:ext cx="${Math.round(w*U)}" cy="${Math.round(h*U)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:ln w="9525"><a:solidFill><a:srgbClr val="BBBBBB"/></a:solidFill></a:ln></p:spPr></p:pic>`; }
+            else body += box(4, 40, 260, 880, 40, '화면 그림이 아직 없습니다', 18, { mid:1, c:'B00000' }); }
+        ov.push([`/ppt/slides/slide${n}.xml`, 'presentationml.slide']);
+        f.push({ name:`ppt/slides/slide${n}.xml`, buf:_XML + `<p:sld ${_PA}><p:cSld><p:spTree>${_TREE}${body}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>` }, { name:`ppt/slides/_rels/slide${n}.xml.rels`, buf:_rels(rel) });
+    });
+    const bg = '<p:bg><p:bgPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>', sc = (k, v) => `<a:${k}><a:srgbClr val="${v}"/></a:${k}>`, fnt = '<a:latin typeface="맑은 고딕"/><a:ea typeface="맑은 고딕"/><a:cs typeface=""/>', sf = '<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>', ln = '<a:ln w="9525">' + sf + '</a:ln>', ef = '<a:effectStyle><a:effectLst/></a:effectStyle>';
+    const theme = _XML + `<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="기본"><a:themeElements><a:clrScheme name="기본">${sc('dk1','000000')}${sc('lt1','FFFFFF')}${sc('dk2','333333')}${sc('lt2','EEEEEE')}${sc('accent1','4472C4')}${sc('accent2','ED7D31')}${sc('accent3','A5A5A5')}${sc('accent4','FFC000')}${sc('accent5','5B9BD5')}${sc('accent6','70AD47')}${sc('hlink','0563C1')}${sc('folHlink','954F72')}</a:clrScheme><a:fontScheme name="기본"><a:majorFont>${fnt}</a:majorFont><a:minorFont>${fnt}</a:minorFont></a:fontScheme><a:fmtScheme name="기본"><a:fillStyleLst>${sf.repeat(3)}</a:fillStyleLst><a:lnStyleLst>${ln.repeat(3)}</a:lnStyleLst><a:effectStyleLst>${ef.repeat(3)}</a:effectStyleLst><a:bgFillStyleLst>${sf.repeat(3)}</a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>`;
+    const N = slides.length;
+    return _zipFiles([{ name:'[Content_Types].xml', buf:_ctypes(ov) }, { name:'_rels/.rels', buf:_rels([['rId1','officeDocument','ppt/presentation.xml']]) },
+        { name:'ppt/presentation.xml', buf:_XML + `<p:presentation ${_PA}><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:sldIdLst>${slides.map((_, i) => `<p:sldId id="${256+i}" r:id="rId${i+2}"/>`).join('')}</p:sldIdLst><p:sldSz cx="${W*U}" cy="${H*U}"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>` },
+        { name:'ppt/_rels/presentation.xml.rels', buf:_rels([['rId1','slideMaster','slideMasters/slideMaster1.xml'], ...slides.map((_, i) => [`rId${i+2}`, 'slide', `slides/slide${i+1}.xml`]), [`rId${N+2}`, 'theme', 'theme/theme1.xml']]) },
+        { name:'ppt/slideMasters/slideMaster1.xml', buf:_XML + `<p:sldMaster ${_PA}><p:cSld>${bg}<p:spTree>${_TREE}</p:spTree></p:cSld><p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/><p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst></p:sldMaster>` },
+        { name:'ppt/slideMasters/_rels/slideMaster1.xml.rels', buf:_rels([['rId1','slideLayout','../slideLayouts/slideLayout1.xml'],['rId2','theme','../theme/theme1.xml']]) },
+        { name:'ppt/slideLayouts/slideLayout1.xml', buf:_XML + `<p:sldLayout ${_PA} type="blank"><p:cSld name="빈 화면"><p:spTree>${_TREE}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>` },
+        { name:'ppt/slideLayouts/_rels/slideLayout1.xml.rels', buf:_rels([['rId1','slideMaster','../slideMasters/slideMaster1.xml']]) }, { name:'ppt/theme/theme1.xml', buf:theme }, ...f]);
+}
+const _shotPath = (k) => ['jpg','png'].map(e => path.join(KICC_SHOT_DIR, k + '.' + e)).find(p => fs.existsSync(p)) || null;
+const _imgOf = (buf) => { const i = _imgInfo(buf); return i ? { ...i, buf } : null; };
+function _kiccPathPptx(m, cfg, shots){
+    const ymd = _yyyymmdd(), S = shots || {}, dec = (v) => v ? _imgOf(Buffer.from(String(v).replace(/^data:[^,]*,/, ''), 'base64')) : null, url = m.store ? _storeUrl(m.store.id) : '';
+    return _pptx([{ cover:1, title:m.data.company + ' 결제경로', text:`${ymd.slice(0,4)}.${ymd.slice(4,6)}.${ymd.slice(6)}` }, { title:'하단 사업자 정보', text:url, img:dec(S.footer) }, { title:'상점 화면', text:url, img:dec(S.store) },
+        ...KICC_SLOTS.filter(s => s[3] || _shotPath(s[0])).map(s => { const p = _shotPath(s[0]); return { title:s[1], text:s[2].replace('{ID}', cfg.testId || '-').replace('{PW}', cfg.testPw || '-'), img:p ? _imgOf(fs.readFileSync(p)) : null }; })]);
+}
+// ---- 설정·대상
+const _mailList = (v) => [...new Set(String(v || '').split(/[;,\s]+/).filter(Boolean))], _mailOk = (v) => /^[^\s@,;<>"]+@[^\s@,;<>"]+\.[^\s@,;<>"]+$/.test(v);
+function _kiccCfg(cb){
+    db.all(`SELECT key,value FROM settings WHERE key LIKE 'kicc_mail_%' OR key LIKE 'kicc_review_%'`, [], (e, rows) => { const m = {}; (rows || []).forEach(r => m[r.key] = r.value);
+        cb({ to:_mailList(m.kicc_mail_to || KICC_TO_DEFAULT), from:String(process.env.KICC_MAIL_FROM || m.kicc_mail_from || '').trim(), pass:String(process.env.KICC_MAIL_PASS || m.kicc_mail_pass || ''), host:String(m.kicc_mail_host || 'smtp.gmail.com').trim(), port:Number(m.kicc_mail_port) || 465, testId:m.kicc_review_id || '', testPw:m.kicc_review_pw || '', ppt:m.kicc_review_ppt !== '0' }); });
+}
+function _kiccCfgMissing(c){ const a = []; if (!nodemailer) a.push('서버에 메일 기능이 없습니다.'); if (!_mailOk(c.from) || !c.pass) a.push('보내는 메일 주소와 앱 비밀번호'); if (!c.to.length || !c.to.every(_mailOk)) a.push('받는 메일 주소');
+    if (c.ppt) { KICC_SLOTS.filter(s => s[3] && !_shotPath(s[0])).forEach(s => a.push('화면 그림: ' + s[1])); if (!c.testId || !c.testPw) a.push('심사용 로그인 아이디와 비밀번호'); } return a; }
+function _kiccTargets(names, cb){
+    db.all(`SELECT m.user FROM merchant_apps m JOIN users u ON u.name=m.user WHERE m.status IN ('submitted','filing','filed') AND IFNULL(u.mid,'') IN ('','LEGACY') AND IFNULL(u.approval_status,'approved')!='rejected' ORDER BY m.submitted_at`, [], (e, rows) => {
+        if (e) return cb(e); const want = (rows || []).map(r => r.user).filter(n => !names || names.includes(n)), out = [];
+        const next = () => { const n = want[out.length]; if (!n) return cb(null, out); _merchantRow(n, (e2, u, a) => { if (e2 || !a) return cb(e2 || new Error('신청이 없습니다.'));
+            db.get(`SELECT id, name FROM stores WHERE owner=? AND IFNULL(status,'active')='active' ORDER BY id LIMIT 1`, [n], (e3, st) => { if (e3) return cb(e3); const v = _merchantView(u, a), p = _docLocalPath(u.biz_doc);
+                const issues = Object.values(v.errors); if (!a.consent_at) issues.push('정보 제공 동의가 없습니다.'); if (!st) issues.push('열려 있는 상점이 없습니다. 가맹점이 상점을 만들어야 심사용 주소가 생깁니다.');
+                out.push({ user:n, data:v.data, addr:v.addr, status:a.status, submitted_at:a.submitted_at, filed_at:a.filed_at, store:st || null, issues, bizPath:p, bizBuf:null, bizExt:p ? path.extname(p) : '' }); next(); }); }); };
+        next(); });
+}
+const _fname = (s) => String(s || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 60) || '가맹점';
+function _kiccMerchantFiles(m, cfg, shots, used){
+    let n = _fname(m.data.company); if (used.has(n)) n = _fname(n + '_' + m.user); used.add(n); m.bizBuf = m.bizPath ? fs.readFileSync(m.bizPath) : null;
+    const f = [{ name:`KICC심사요청서_${n}.xlsx`, buf:_kiccReviewXlsx(m, cfg) }]; if (cfg.ppt) f.push({ name:`${n}_결제경로.pptx`, buf:_kiccPathPptx(m, cfg, shots) }); if (m.bizBuf) f.push({ name:`사업자등록증_${n}${m.bizExt}`, buf:m.bizBuf }); m.bizBuf = null; return f;
+}
+const _kiccSummaryFile = (list) => ({ name:`취합본_${KICC_SENDER}_${_yyyymmdd()}.xlsx`, buf:_kiccSummaryXlsx(list) });
+const _dbRun = (q, p) => new Promise((ok, no) => db.run(q, p || [], function (e) { e ? no(e) : ok(this); })), _dbAll = (q, p) => new Promise((ok, no) => db.all(q, p || [], (e, r) => e ? no(e) : ok(r || [])));
+async function _kiccMark(users, from, to, by, extra){
+    const now = new Date().toISOString(), done = [];
+    for (const u of users) { const [a] = await _dbAll(`SELECT history FROM merchant_apps WHERE user=?`, [u]); if (!a) continue; const h = _parseJson(a.history, []); h.push({ at:now, by, status:to, ...(extra || {}) });
+        const r = await _dbRun(`UPDATE merchant_apps SET status=?, filed_at=CASE WHEN ?='filed' THEN ? WHEN ?='submitted' THEN NULL ELSE filed_at END, updated_at=?, history=? WHERE user=? AND status IN (${from.map(() => '?').join()})`, [to, to, now, to, now, JSON.stringify(h.slice(-50)), u, ...from]); if (r.changes) done.push(u); }
+    return done;
+}
+let _kiccBusy = false;
+app.get('/api/admin/kicc-ready', (req, res) => {
+    if (!requireAdmin(req, res)) return; res.set('Cache-Control', 'no-store');
+    _kiccCfg(c => _kiccTargets(null, async (e, list) => { if (e) return res.status(500).json({ error:e.message }); let batches = []; try { batches = await _dbAll(`SELECT id, at, by, users, recipients, status, note FROM kicc_batches ORDER BY id DESC LIMIT 10`); } catch (_) {}
+        res.json({ cfg:{ to:c.to.join('; '), from:c.from, pass_set:!!c.pass, host:c.host, port:c.port, test_id:c.testId, test_pw_set:!!c.testPw, ppt:c.ppt }, missing:_kiccCfgMissing(c), slots:KICC_SLOTS.map(s => ({ k:s[0], t:s[1], must:!!s[3], set:!!_shotPath(s[0]) })), busy:_kiccBusy,
+            rows:list.map(m => ({ user:m.user, company:m.data.company, status:m.status, submitted_at:m.submitted_at, filed_at:m.filed_at, store:m.store && m.store.id, issues:m.issues, pdf:!!m.bizExt && !/\.(jpg|png)$/.test(m.bizExt) })), batches:batches.map(b => ({ ...b, users:_parseJson(b.users, []) })) }); }));
+});
+app.post('/api/admin/kicc-config', async (req, res) => {
+    if (!requireAdmin(req, res)) return; const b = req.body || {}, to = _mailList(b.to), bad = to.find(x => !_mailOk(x)), S = (k, v) => _dbRun(`INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, [k, String(v)]);
+    if (!to.length || bad) return res.status(400).json({ error: bad ? '받는 주소를 확인해 주세요: ' + bad : '받는 주소를 적어 주세요.' }); if (b.from && !_mailOk(String(b.from).trim())) return res.status(400).json({ error:'보내는 주소를 확인해 주세요.' });
+    try { await S('kicc_mail_to', to.join('; ')); await S('kicc_mail_from', String(b.from || '').trim()); await S('kicc_mail_host', String(b.host || '').trim() || 'smtp.gmail.com'); await S('kicc_mail_port', Number(b.port) || 465); await S('kicc_review_id', String(b.test_id || '').trim()); await S('kicc_review_ppt', b.ppt === false ? '0' : '1');
+        if (b.pass) await S('kicc_mail_pass', String(b.pass).replace(/\s/g, '')); if (b.test_pw) await S('kicc_review_pw', b.test_pw); res.json({ success:true }); } catch (e) { res.status(500).json({ error:e.message }); }
+});
+app.post('/api/admin/kicc-shot', (req, res) => {
+    if (!requireAdmin(req, res)) return; const k = String((req.body && req.body.slot) || ''); if (!KICC_SLOTS.some(s => s[0] === k)) return res.status(400).json({ error:'화면 종류가 올바르지 않습니다.' });
+    const buf = Buffer.from(String(req.body.b64 || '').replace(/^data:[^,]*,/, ''), 'base64'), i = _imgInfo(buf); if (!i || buf.length > 5 * 1024 * 1024) return res.status(400).json({ error:'5MB 이하 JPG·PNG 그림만 올릴 수 있습니다.' });
+    try { fs.mkdirSync(KICC_SHOT_DIR, { recursive:true }); const old = _shotPath(k), p = path.join(KICC_SHOT_DIR, k + '.' + i.ext); fs.writeFileSync(p, buf); if (old && old !== p) fs.unlinkSync(old); res.json({ success:true }); } catch (e) { res.status(500).json({ error:e.message }); }
+});
+app.get('/api/admin/kicc-shot/:slot', (req, res) => { if (!requireAdmin(req, res)) return; const p = KICC_SLOTS.some(s => s[0] === req.params.slot) && _shotPath(req.params.slot); if (!p) return res.status(404).json({ error:'그림이 없습니다.' }); res.set('Cache-Control', 'no-store'); res.type(path.extname(p)); res.send(fs.readFileSync(p)); });
+// 직접 보낸 경우·전송 확인이 안 된 경우 상태를 맞춘다
+app.post('/api/admin/kicc-mark', async (req, res) => {
+    const me = requireAdmin(req, res); if (!me) return; const u = (Array.isArray(req.body && req.body.users) ? req.body.users : []).map(String), to = req.body && req.body.to; if (!u.length || !['filed','submitted'].includes(to)) return res.status(400).json({ error:'가맹점을 골라 주세요.' }); if (_kiccBusy) return res.status(409).json({ error:'접수 메일을 보내는 중입니다.' });
+    try { res.json({ success:true, done:await _kiccMark(u, to === 'filed' ? ['submitted','filing'] : ['filing','filed'], to, me, { manual:true }) }); } catch (e) { res.status(500).json({ error:e.message }); }
+});
+// mode: zip(내려받기) · test(보내는 주소로 시험) · send(KICC에 접수)
+app.post('/api/admin/kicc-file', (req, res) => {
+    const me = requireAdmin(req, res); if (!me) return; const b = req.body || {}, mode = b.mode, names = (Array.isArray(b.users) ? b.users : []).map(String), shots = b.shots || {}; res.set('Cache-Control', 'no-store');
+    if (!['zip','test','send'].includes(mode) || !names.length) return res.status(400).json({ error:'가맹점을 골라 주세요.' }); if (names.length > 30) return res.status(400).json({ error:'한 번에 30곳까지 보낼 수 있습니다.' }); if (_kiccBusy) return res.status(409).json({ error:'다른 접수를 처리하는 중입니다. 잠시 뒤 다시 눌러 주세요.' }); _kiccBusy = true;
+    const end = (code, j) => { _kiccBusy = false; res.status(code).json(j); };
+    _kiccCfg(cfg => _kiccTargets(names, async (e, list) => {
+        try {
+            if (e) return end(500, { error:e.message }); if (list.length !== names.length) return end(409, { error:'목록이 바뀌었습니다. 새로 고친 뒤 다시 골라 주세요.' });
+            if (mode !== 'zip') { const miss = _kiccCfgMissing(cfg).filter(x => mode === 'send' || /메일 주소|메일 기능/.test(x)); if (miss.length) return end(400, { error:'먼저 채워 주세요: ' + miss.join(', ') }); }
+            if (mode === 'send') { const bad = list.find(m => m.issues.length || m.status !== 'submitted'); if (bad) return end(409, { error:bad.data.company + ': ' + (bad.issues[0] || '이미 접수했거나 확인이 필요한 신청입니다.') });
+                const ns = cfg.ppt && list.find(m => !shots[m.user] || !_imgInfo(Buffer.from(String(shots[m.user].footer || '').replace(/^data:[^,]*,/, ''), 'base64')) || !_imgInfo(Buffer.from(String(shots[m.user].store || '').replace(/^data:[^,]*,/, ''), 'base64'))); if (ns) return end(400, { error:ns.data.company + ': 상점 화면 그림을 만들지 못했습니다.' }); }
+            const used = new Set(), groups = []; let g = null, size = 0;
+            for (const m of list) { const f = _kiccMerchantFiles(m, cfg, shots[m.user], used), z = f.reduce((a, x) => a + x.buf.length, 0); if (mode !== 'zip' && z > KICC_MAIL_MAX) return end(400, { error:m.data.company + ': 첨부가 너무 큽니다. 사업자등록증을 작은 파일로 바꿔 주세요.' }); if (!g || (mode !== 'zip' && size + z > KICC_MAIL_MAX)) { g = { list:[], files:[] }; groups.push(g); size = 0; } g.list.push(m); g.files.push(...f); size += z; await new Promise(r => setImmediate(r)); }
+            groups.forEach(x => x.files.unshift(_kiccSummaryFile(x.list)));
+            if (mode === 'zip') { const buf = _zipFiles(groups[0].files); _kiccBusy = false; console.log('📮 KICC 서류 내려받기', me, names.length + '곳'); return res.type('application/zip').send(buf); }
+            const tr = nodemailer.createTransport({ host:cfg.host, port:cfg.port, secure:cfg.port === 465, requireTLS:cfg.port !== 465 && !/^(127\.0\.0\.1|localhost)$/.test(cfg.host), auth:{ user:cfg.from, pass:cfg.pass }, connectionTimeout:20000, socketTimeout:120000 }), sent = [];
+            for (let i = 0; i < groups.length; i++) {
+                const x = groups[i], us = x.list.map(m => m.user), to = mode === 'test' ? [cfg.from] : cfg.to; let bid = null, tail = false;
+                if (mode === 'send') { const got = await _kiccMark(us, ['submitted'], 'filing', me); if (got.length !== us.length) { await _kiccMark(got, ['filing'], 'submitted', me); return end(409, { error:'그사이 신청 내용이 바뀌었습니다. 다시 확인해 주세요.', sent }); } bid = (await _dbRun(`INSERT INTO kicc_batches (at,by,users,recipients,status) VALUES (?,?,?,?,'sending')`, [new Date().toISOString(), me, JSON.stringify(us), to.join('; ')])).lastID; }
+                try {
+                    const info = await tr.sendMail({ from:{ name:KICC_SENDER, address:cfg.from }, to, subject:`${mode === 'test' ? '[시험] ' : ''}[${KICC_SENDER}] 신규 가맹점 접수 및 카드사 심사 요청 ${us.length}건${groups.length > 1 ? ` (${i+1}/${groups.length})` : ''}`,
+                        text:`안녕하세요. ${KICC_SENDER}입니다.\n\n신규 가맹점 ${us.length}건의 접수와 카드사 심사를 요청드립니다.\n\n${x.list.map((m, k) => `${k+1}. ${m.data.company} (${_bizFmt(m.data.biz_no)})`).join('\n')}\n\n첨부\n- 취합본\n- 가맹점별 카드사 심사요청서${cfg.ppt ? ', 결제경로' : ''}, 사업자등록증 사본\n\n확인 후 전자계약 발송을 부탁드립니다.\n감사합니다.`,
+                        attachments:x.files.map((f, k) => ({ filename:f.name, content:k < x.files.length - 1 ? f.buf : new (require('stream').Readable)({ read(){ tail = true; this.push(f.buf); this.push(null); } }) })) });   // 마지막 첨부까지 읽혔는지 표시
+                    const rej = info.rejected || []; if (mode === 'send') { await _kiccMark(us, ['filing'], 'filed', me, { batch:bid }); await _dbRun(`UPDATE kicc_batches SET status='sent', note=? WHERE id=?`, [rej.length ? '받지 못한 주소: ' + rej.join(', ') : '', bid]); } sent.push(...us); if (rej.length) console.warn('KICC 메일 일부 거절', rej.length);
+                } catch (err) {
+                    // 본문을 다 넘긴 뒤 끊기면 도착했을 수 있다 → 자동으로 되돌리지 않고 관리자가 확인한다
+                    const unsure = tail && !(err && (err.responseCode || ['EAUTH','EENVELOPE'].includes(err.code))), msg = err && err.code === 'EAUTH' ? '메일 로그인에 실패했습니다. 보내는 주소와 앱 비밀번호를 확인해 주세요.' : (err && err.message) || '메일을 보내지 못했습니다.';
+                    if (mode === 'send') { if (!unsure) await _kiccMark(us, ['filing'], 'submitted', me, { note:'전송 실패' }); await _dbRun(`UPDATE kicc_batches SET status=?, note=? WHERE id=?`, [unsure ? 'unsure' : 'failed', msg, bid]); }
+                    return end(400, { error:msg + (mode === 'send' && unsure ? ' 메일이 도착했는지 보낸 편지함에서 확인해 주세요.' : '') + (sent.length ? ` 앞의 ${sent.length}곳은 보냈습니다.` : ''), sent });
+                }
+            }
+            console.log('📮 KICC', mode === 'test' ? '시험 메일' : '접수', me, sent.length + '곳'); end(200, { success:true, sent, to: mode === 'test' ? cfg.from : cfg.to.join('; ') });
+        } catch (x) { console.error('KICC 접수 오류:', x.message); if (!res.headersSent) end(500, { error:x.message }); else _kiccBusy = false; }
+    }));
+});
+// ---- 상점 하단 사업자 정보: 신청을 제출하며 공개에 동의한 가맹점만
+const KICC_PUBLIC = ['submitted','filing','filed'];
+function _storeBiz(id, cb){
+    db.get(`SELECT s.id, s.name, s.owner, s.logo, s.description, s.background, m.data, m.status mst, m.consent_at, u.mid FROM stores s LEFT JOIN merchant_apps m ON m.user=s.owner LEFT JOIN users u ON u.name=s.owner WHERE s.id=? AND IFNULL(s.status,'active')='active'`, [id], (e, s) => {
+        if (e || !s) return cb(e, null, null); const d = s.consent_at && (KICC_PUBLIC.includes(s.mst) || (s.mid && s.mid !== 'LEGACY')) ? _parseJson(s.data, null) : null;
+        cb(null, s, d ? [['상호', d.company], ['대표자', d.ceo], ['사업자등록번호', _bizFmt(d.biz_no)], ['주소', [_kiccAddr(d.addr).full, d.addr_detail].filter(Boolean).join(', ')], ['전화', _telFmt(d.biz_phone)], ['이메일', d.email]].filter(x => x[1]) : null); });
+}
+app.get('/api/store/:id/biz', (req, res) => _storeBiz(req.params.id, (e, s, b) => res.json({ biz:b || [] })));
+app.get('/store/:id', (req, res) => _storeBiz(req.params.id, (e, s, b) => {
+    res.set({ 'Cache-Control':'no-store', 'X-Content-Type-Options':'nosniff', 'Content-Security-Policy':"default-src 'none'; img-src 'self' https: data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'" });
+    const page = (t, body) => `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${_x(t)}</title><style>*{box-sizing:border-box}body{margin:0;min-height:100vh;display:flex;flex-direction:column;background:#f6f7f9;color:#1d2129;font-family:"Malgun Gothic","Apple SD Gothic Neo",sans-serif;line-height:1.6}header{background:#fff;border-bottom:1px solid #e4e6ea}.in{width:100%;max-width:1080px;margin:0 auto;padding:22px 20px}.hd{display:flex;align-items:center;gap:14px}.hd img{width:52px;height:52px;border-radius:50%;object-fit:cover}h1{margin:0;font-size:23px}.hd p{margin:2px 0 0;color:#5b626e;font-size:14px}.go{margin-left:auto;flex:none;background:#1d2129;color:#fff;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:700;font-size:14px}main{flex:1}.pl{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:16px}.p{background:#fff;border:1px solid #e4e6ea;border-radius:10px;overflow:hidden}.p .im{height:150px;background:#eceef1;display:flex;align-items:center;justify-content:center;color:#8a919c;font-size:13px}.p img{width:100%;height:150px;object-fit:cover;display:block}.p div.t{padding:12px 14px}.p b{display:block;font-size:15px}.p span{color:#5b626e;font-size:14px}footer{background:#fff;border-top:1px solid #e4e6ea;font-size:13.5px;color:#424955}footer h2{font-size:14px;margin:0 0 8px;color:#1d2129}dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:3px 16px}dt{color:#767d89}dd{margin:0;word-break:break-word}@media(max-width:560px){.hd{flex-wrap:wrap}.go{margin:0;width:100%;text-align:center}}</style></head><body>${body}</body></html>`;
+    if (e || !s) return res.status(404).type('html').send(page('상점을 찾을 수 없습니다', '<main><div class="in"><h1>상점을 찾을 수 없습니다</h1><p>주소를 다시 확인해 주세요.</p></div></main>'));
+    const src = (u) => /^(data:image\/(png|jpe?g|webp|gif);base64,|https:\/\/|\/(?!\/))/i.test(u || '') ? _x(u) : '';
+    db.all(`SELECT name, thumbnail, price_original, rx_form FROM products WHERE storeId=? ORDER BY id DESC LIMIT 24`, [s.id], (e2, ps) => res.type('html').send(page(s.name, `<header><div class="in hd">${src(s.logo) ? `<img src="${src(s.logo)}" alt="">` : ''}<div><h1>${_x(s.name)}</h1>${s.description ? `<p>${_x(String(s.description).replace(/<[^>]*>/g, ' ').slice(0, 200))}</p>` : ''}</div><a class="go" href="/?store=${encodeURIComponent(s.id)}">로그인하고 주문하기</a></div></header><main><div class="in"><div class="pl">${(ps || []).map(p => `<div class="p">${src(p.thumbnail) ? `<img src="${src(p.thumbnail)}" alt="">` : '<div class="im">상품 사진 없음</div>'}<div class="t"><b>${_x(p.name)}</b><span>${Number(p.price_original) > 0 ? Number(p.price_original).toLocaleString('ko-KR') + '원' : p.rx_form ? '의뢰 내용에 따라 금액이 정해집니다' : '가격 문의'}</span></div></div>`).join('') || '<p>등록된 상품이 없습니다.</p>'}</div></div></main><footer><div class="in"><h2>사업자 정보</h2>${b ? `<dl>${b.map(([k, v]) => `<dt>${k}</dt><dd>${_x(v)}</dd>`).join('')}</dl>` : '등록된 사업자 정보가 없습니다.'}</div></footer>`)));
+}));
 // 💳 판매자(가맹점) MID 게이트 — 규제업종 판매자가 MID 미발급이면 결제 차단 메시지 반환(없으면 null)
 function _requireSellerMid(seller, cb){
     if (!seller) return cb(null);

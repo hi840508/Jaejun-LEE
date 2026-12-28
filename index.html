@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
     <meta charset="UTF-8">
-    <meta name="rc-release" content="2026-12-28.2">
+    <meta name="rc-release" content="2026-12-28.4">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
     <meta name="color-scheme" content="light only">
     <meta name="supported-color-schemes" content="light">
@@ -2344,6 +2344,7 @@
                     <!-- 내부 상품 검색은 상단 통합검색이 대체 — 숨김 입력만 유지(loadMarketplace 호환) -->
                     <input type="hidden" id="market-search" value="">
                     <div class="clean-grid" id="market-grid"></div>
+                    <div id="market-biz"></div>
                 </div>
             </div>
 
@@ -3375,31 +3376,12 @@
         <div class="modal-content" style="max-width:720px; max-height:88vh; overflow-y:auto;">
             <div class="modal-header"><span>가맹점 심사 · MID 발급</span><button class="close-btn-x" onclick="closeModal('admin-pending-modal')">&times;</button></div>
             <div style="font-size:12px; color:var(--text-sub); margin-bottom:12px; padding:10px; background:var(--warning-soft); border-radius:8px; line-height:1.6;">
-                가맹점이 제출한 <b>카드결제 신청</b>을 확인하세요. 고칠 내용이 있으면 [신청 내용]에서 <b>보완 요청</b>을 보냅니다. 심사 메일은 제출한 가맹점만 보냅니다.
+                가맹점이 제출한 <b>카드결제 신청</b>을 확인하세요. 고칠 내용이 있으면 [신청 내용]에서 <b>보완 요청</b>을 보냅니다. 확인한 신청은 아래 [KICC 접수]에서 보냅니다.
                 KICC가 발급한 <b>MID</b>를 각 회원에 입력하면 <b>가입이 완료</b>되어 결제가 가능해집니다.
             </div>
 
-            <!-- 📧 자동 심사메일 설정 -->
-            <details id="kicc-mail-box" style="margin-bottom:14px; border:1px solid var(--border-color); border-radius:10px; padding:10px 12px; background:#fafafa;">
-                <summary style="cursor:pointer; font-weight:700; font-size:13px;">📧 신규 가입 심사 PDF 자동 이메일 발송 설정</summary>
-                <div style="margin-top:10px; display:flex; flex-direction:column; gap:8px; font-size:12.5px;">
-                    <div id="kicc-mail-status" style="font-size:11.5px; color:var(--text-sub);"></div>
-                    <label style="display:flex; align-items:center; gap:8px;"><input type="checkbox" id="km-enabled" style="width:16px;height:16px;"> 자동 발송 사용</label>
-                    <div class="input-group"><label>수신 이메일 (KICC 심사 담당)</label><input type="email" id="km-to" placeholder="review@example.com"></div>
-                    <div class="input-group"><label>발신 Gmail 주소</label><input type="email" id="km-from" placeholder="sender@gmail.com"></div>
-                    <div class="input-group"><label>발신 앱 비밀번호 <span style="color:var(--text-sub);font-weight:400;">(Gmail 2단계→앱 비밀번호 / 서버 env 설정 시 비워두세요)</span></label><input type="password" id="km-pass" placeholder="저장되어 있으면 비워두면 유지"></div>
-                    <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                        <div class="input-group" style="flex:1; min-width:120px;"><label>발송 주기(분)</label><input type="number" id="km-interval" min="5" value="60"></div>
-                        <div class="input-group" style="flex:1; min-width:120px;"><label>SMTP 호스트</label><input type="text" id="km-host" value="smtp.gmail.com"></div>
-                        <div class="input-group" style="width:90px;"><label>포트</label><input type="number" id="km-port" value="465"></div>
-                    </div>
-                    <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:4px;">
-                        <button class="btn btn-success" style="flex:1; padding:9px;" onclick="saveKiccMailConfig()">설정 저장</button>
-                        <button class="btn btn-outline" style="flex:1; padding:9px;" onclick="kiccMailSendNow(false)">지금 발송(신규)</button>
-                        <button class="btn btn-outline" style="flex:1; padding:9px;" onclick="kiccMailSendNow(true)">전체 재발송</button>
-                    </div>
-                </div>
-            </details>
+            <!-- 📮 KICC 접수(내용은 m/kicc.js) -->
+            <div id="kicc-box"></div>
 
             <div id="admin-pending-list" style="display:flex; flex-direction:column; gap:12px;"></div>
         </div>
@@ -18149,6 +18131,7 @@ pdfjsScript,
 
             try{ if(window.updateOrderCartBadge) updateOrderCartBadge(); else updateCartBadge(); }catch(_){ try{ updateCartBadge(); }catch(e){} }
             loadMarketplace();
+            try{ _storeBizFoot(document.getElementById('market-biz'),store.id); }catch(_){}
         }
         // 상점 내부 ← : 상점 나가고 '내 상점'(상점 카드) 화면으로 복귀
         window.exitStoreToFiles = function(){ try{ clearMarketFilter(); }catch(_){} try{ if(window._sfStoreBtn) window._sfStoreBtn(); else if(typeof openSharedFolderPanel==='function') openSharedFolderPanel(); }catch(_){} };
@@ -18703,7 +18686,7 @@ pdfjsScript,
                         <div style="width:100%; margin-top:8px; padding-top:10px; border-top:1px solid var(--border-color);">
                             ${window._mcAppRow(u)}
                             <div style="font-size:11px; color:var(--text-sub); margin-bottom:6px; line-height:1.5;">
-                                가입: ${u.created_at ? new Date(u.created_at).toLocaleString('ko-KR') : '-'} · 심사메일: ${u.review_mailed ? '✅ 발송됨' : '미발송'}${u.mid ? ' · 현재 MID: <b style="color:var(--text-main);">'+safe(u.mid)+'</b>' : ''}
+                                가입: ${u.created_at ? new Date(u.created_at).toLocaleString('ko-KR') : '-'}${u.mid ? ' · 현재 MID: <b style="color:var(--text-main);">'+safe(u.mid)+'</b>' : ''}
                             </div>
                             <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:stretch;">
                                 <input id="mid-inp-${idx}" value="${safe(u.mid||'')}" placeholder="KICC 발급 MID 입력" style="flex:2; min-width:150px; padding:9px; border:1px solid var(--border-color); border-radius:8px; font-size:13px;">
@@ -18772,64 +18755,6 @@ pdfjsScript,
                 setTimeout(()=>URL.revokeObjectURL(url), 4000);
             }catch(e){ showToast('PDF 다운로드 실패: '+(e.message||e)); }
             finally{ if(btn){ btn.disabled = false; btn.textContent = old || '📄 심사 PDF 다운로드'; } }
-        };
-
-        // 📧 자동 심사메일 설정 로드/저장/즉시발송
-        window.loadKiccMailConfig = async function(){
-            if(!isAdmin) return;
-            try{
-                const res = await fetch(`${API_URL}/api/admin/kicc-mail-config`);
-                if(!res.ok) return;
-                const c = await res.json();
-                const g = id => document.getElementById(id);
-                if(g('km-enabled')) g('km-enabled').checked = !!c.enabled;
-                if(g('km-to')) g('km-to').value = c.to || '';
-                if(g('km-from')) g('km-from').value = c.from || '';
-                if(g('km-interval')) g('km-interval').value = c.interval_min || 60;
-                if(g('km-host')) g('km-host').value = c.host || 'smtp.gmail.com';
-                if(g('km-port')) g('km-port').value = c.port || 465;
-                if(g('km-pass')) g('km-pass').placeholder = c.pass_set ? (c.pass_env ? '서버 env에 설정됨(수정 불필요)' : '저장됨 — 변경 시에만 입력') : '앱 비밀번호 입력';
-                const st = g('km-mail-status') || g('kicc-mail-status');
-                if(st){
-                    const parts = [];
-                    parts.push(c.pdfkit ? 'PDF엔진 ✅' : 'PDF엔진 ❌(서버 pdfkit 설치 필요)');
-                    parts.push(c.nodemailer ? '메일엔진 ✅' : '메일엔진 ❌');
-                    if(c.last_sent) parts.push('마지막 발송: '+new Date(c.last_sent).toLocaleString('ko-KR'));
-                    st.textContent = parts.join(' · ');
-                }
-            }catch(_){}
-        };
-        window.saveKiccMailConfig = async function(){
-            if(!isAdmin) return;
-            const g = id => document.getElementById(id);
-            const body = {
-                enabled: !!(g('km-enabled') && g('km-enabled').checked),
-                to: g('km-to') ? g('km-to').value.trim() : '',
-                from: g('km-from') ? g('km-from').value.trim() : '',
-                interval_min: g('km-interval') ? Number(g('km-interval').value)||60 : 60,
-                host: g('km-host') ? g('km-host').value.trim() : 'smtp.gmail.com',
-                port: g('km-port') ? Number(g('km-port').value)||465 : 465,
-            };
-            const pass = g('km-pass') ? g('km-pass').value : '';
-            if(pass) body.pass = pass;   // 입력 시에만 변경(빈 값이면 서버가 기존 유지)
-            try{
-                const res = await fetch(`${API_URL}/api/admin/kicc-mail-config`, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
-                if(!res.ok){ const d=await res.json().catch(()=>({})); return showToast(d.error||'설정 저장 실패'); }
-                if(g('km-pass')) g('km-pass').value = '';
-                showToast('📧 자동 심사메일 설정이 저장되었습니다.');
-                loadKiccMailConfig();
-            }catch(e){ showToast('설정 저장 실패: '+(e.message||e)); }
-        };
-        window.kiccMailSendNow = async function(all){
-            if(!isAdmin) return;
-            if(!confirm(all ? '미발송 여부와 무관하게 심사 대기 전체를 재발송할까요?' : '신규(미발송) 심사 대상 회원 PDF를 지금 발송할까요?')) return;
-            try{
-                const res = await fetch(`${API_URL}/api/admin/kicc-mail-send-now`, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ all: !!all }) });
-                const d = await res.json().catch(()=>({}));
-                if(!res.ok || d.ok===false){ return showToast(d.error || (d.skipped==='disabled'?'자동발송이 꺼져 있어도 수동발송은 가능합니다. 설정을 확인하세요.':'발송 실패')); }
-                showToast(d.sent ? `📧 ${d.sent}건 발송 완료` : (d.note || '발송 대상이 없습니다.'));
-                loadPendingApprovals();
-            }catch(e){ showToast('발송 실패: '+(e.message||e)); }
         };
 
         // 🚀 [v8+] Admin: 임의 상점 강제 폐쇄 (소속 상품 일괄 삭제)
@@ -20670,7 +20595,7 @@ pdfjsScript,
             let prods=[]; try{ prods=(await (await fetch(`${API_URL}/api/products/active`)).json())||[]; }catch(_){}
             prods=prods.filter(p=>String(p.storeId)===String(store.id)); window.__marketProds=prods;
             const E=(typeof _sfEsc==='function')?_sfEsc:(s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])));
-            if(!prods.length){ cont.innerHTML='<div style="padding:40px 20px;text-align:center;color:#94a3b8;font-size:13px;">등록된 상품이 없습니다.</div>'; return; }
+            if(!prods.length){ cont.innerHTML='<div style="padding:40px 20px;text-align:center;color:#94a3b8;font-size:13px;">등록된 상품이 없습니다.</div>'; _storeBizFoot(cont,store.id); return; }
             cont.innerHTML=prods.map(p=>{ const id=E(p.id); const nm=E(p.name||'상품'); const desc=E(p.description||''); const price=Number(p.price_original)||0;
                 const thumb=p.thumbnail
                     ? ('<div style="width:100%;height:150px;background:#f1f5f9;display:flex;align-items:center;justify-content:center;overflow:hidden;"><img src="'+E(p.thumbnail)+'" style="max-width:100%;max-height:100%;object-fit:contain;display:block;"></div>')
@@ -20679,6 +20604,7 @@ pdfjsScript,
                     +thumb
                     +'<div style="padding:10px 12px;"><div style="font-weight:800;font-size:14px;">'+nm+'</div>'+(desc?('<div style="font-size:12px;color:#94a3b8;margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">'+desc+'</div>'):'')+(price>0?('<div style="font-size:13px;font-weight:800;color:#0f2f52;margin-top:4px;">'+price.toLocaleString()+'원</div>'):'<div style="font-size:11.5px;color:#059669;font-weight:700;margin-top:4px;">의뢰서 작성</div>')+'</div></div>';
             }).join('');
+            _storeBizFoot(cont,store.id);
         };
         window.renderStoreCardsInMessenger = async function(){
             const cont=document.getElementById('msgr-store-container'); if(!cont) return;
@@ -21635,6 +21561,7 @@ pdfjsScript,
             { k:['원위치','치아이동','치아 이동'], a:'🦷 치아 이동: 3D Viewer [모델 > 치아 이동]에서 치아에 마우스를 올리면 하늘색, 누르면 주황색으로 바뀌고 x·y·z축 화살표와 회전 고리로 움직입니다. 근관도 함께 움직이며, [모두 원위치]로 한 번에 되돌립니다. 스페이스 바를 누르면 화면의 선이 모두 사라졌다 다시 나타납니다.' },
             { k:['모델 저장','stl','모델저장'], a:'💾 모델 저장: 3D Viewer [치식 · Segment] 창의 [모델 저장]에서 치아 번호와 턱뼈·신경·스캔·가이드·임플란트를 골라 STL로 저장합니다. 여러 개면 zip 하나로 묶고, 임플란트 계획표(CSV)도 함께 저장할 수 있어요.' },
             { k:['회원','가입','로그인','계정','비밀번호'], a:'👤 회원가입/로그인: 가입 시 실명·은행·계좌를 입력하면 정산 지급과 세금계산서에 자동 반영됩니다. 사업자 회원은 사업자등록증·자격증 사진을 함께 올릴 수 있어요(모바일은 그 자리에서 촬영 가능). 가입 직후에는 공유폴더 백업 서비스를 위한 결제 카드 등록(선택)을 안내해 드려요(지금 청구되지 않습니다 · 나중에 지갑에서도 가능).' },
+            { k:['KICC 접수','취합본','심사요청서','결제경로','상점 하단','사업자 정보 표시'], a:'📮 KICC 접수(관리자): [가맹점 심사 · MID 발급] 화면의 [KICC 접수]에서 가맹점을 고르고 [서류 내려받기]로 취합본·심사요청서·결제경로 PPT를 확인한 뒤 [KICC에 접수]를 눌러요. [나에게 먼저 보내기]로 시험할 수 있고, 받는 주소는 [메일 설정]에서 바꿔요. 카드결제 신청을 제출한 가맹점은 상점 하단에 상호·대표자·주소·전화가 자동으로 표시돼요.' },
             { k:['가맹점','심사','mid','가입완료','사업자등록증','자격증','결제제한','심사중','승인대기','카드결제 신청','카드결제','kicc','신청서','주민번호','생년월일','보완 요청'], a:'💳 카드결제 신청: 카드로 판매 대금을 받으려면 KICC와 카드사의 심사가 필요해요.\n\n1) [계정 설정]에서 [카드결제 신청]을 누르세요. 기공소·병의원·약국·의약 도소매 회원은 가입 직후에도 신청서가 열려요.\n2) 사업자 구분, 개업일, 대표자 주민등록번호, 휴대폰, 주소를 채우고 사업자등록증을 올려 주세요. 주민등록번호는 카드결제 가맹 가입에만 쓰고 암호화해 보관하며, 가맹점 번호가 나오면 지워요.\n3) 두 가지 동의에 체크하고 [제출]을 누르세요. 다 못 채웠으면 [임시 저장]했다가 이어서 쓸 수 있어요.\n4) 고칠 곳이 있으면 [보완 필요]와 이유가 표시돼요. 고쳐서 다시 제출하면 됩니다.\n\n올린 서류는 본인과 관리자만 볼 수 있어요. 심사가 끝나고 가맹점 번호(MID)가 등록되기 전에도 로그인과 다른 기능은 그대로 쓸 수 있고, 카드결제 받기만 제한돼요.\n\n관리자: [가입 승인 대기]에서 가맹점별 [신청 내용]과 서류를 확인하고 [보완 요청]을 보내거나 MID를 입력할 수 있어요. MID를 비우고 저장하면 결제가 다시 막힙니다.' },
             { k:['충전','입금','잔액','결제수단'], a:'💳 결제: 모든 결제는 카드로 진행됩니다(잔액·충전 기능은 종료). 카드 결제는 결제창에서 안전하게 진행되며 카드 정보는 서버에 저장되지 않아요. 정기 결제용 카드는 "내 지갑 > 결제 관리"에서 한 번 등록하면 다음부터 자동 결제됩니다.' },
             { k:['출금','정산','인출','정산지급','자동지급','계좌지급'], a:'🏦 정산 지급: 판매 대금은 구매확정 후 정산예정일(구매확정+3영업일 또는 배송완료+5영업일 중 빠른 날)이 되면 수수료(2.7%)를 제외한 금액이 가입 시 등록한 은행 계좌로 자동 입금됩니다. 별도 출금 신청이 필요 없어요. 지급 내역은 지갑의 거래/정산 내역에서 확인할 수 있습니다.' },
@@ -21644,12 +21571,14 @@ pdfjsScript,
             { k:['낭종','병소','염증','치근단','치근','의심 부위','육아종','cbctpai','우식','충치','우식증','카리에스'], a:'🔎 의심 부위: 3D Viewer에서 치아 Segment를 마친 뒤 [진단 ▸ 의심 부위]에서 [의심 부위 찾기]를 누르세요. 치근은 바깥쪽 뼈를 주변 정상 뼈와 비교해 낭종 같은 병소를 찾고, 치관은 치아 안쪽을 같은 환자의 정상 상아질과 비교해 우식을 찾아요. 의심되는 범위는 3D·단면·파노라마·치식에 표시해요.\n\n• 목록이나 치식을 누르면 그 자리로 이동하고 지름·부피·CBCTPAI 점수를 볼 수 있어요.\n• 치근 병소의 색은 CBCTPAI 점수를 뜻해요. 1점은 옅은 주황, 5점은 가장 진한 주황이에요. 우식 의심은 보라색이에요.\n• 보철물이나 금속이 있는 치아는 우식 검사에서 빼고 치아 번호를 알려 드려요.\n• 의심 부위가 아니면 ✕로 지우세요.\n\n진단이 아니며 낭종과 육아종은 CT 값으로 구분할 수 없어요. 지름 2mm보다 작은 변화와 옅은 우식은 놓칠 수 있으니 구강 검사와 교익 사진 같은 임상 검사로 확인해 주세요.' },
             { k:['트레이싱','자동 트레이싱','세팔로 분석','교정 분석','교정 보고서','계측점','snb','fma','impa','wits','두부 계측','측모','분석법','steiner','스타이너','downs','다운스','tweed','트위드','ricketts','리케츠','mcnamara','맥나마라','jarabak','자라박','bjork','비욕'], a:'📐 세팔로 자동 트레이싱: 3D Viewer에서 치아와 하악골 Segment를 마친 뒤 [진단 ▸ 교정]을 누르면 큰 화면이 열리고, CT에서 계측점과 윤곽을 자동으로 찾아 그려요.\n\n• 점은 끌어서 고칠 수 있고, 값은 바로 다시 계산돼요. 주황색 점은 위치를 꼭 확인해 주세요.\n• 오른쪽 [분석법]에서 한국 성인 종합·Steiner·Downs·Tweed·Ricketts·McNamara·Björk-Jarabak 중 하나를 고르면 기준선·요약·분석표가 함께 바뀌어요. 한국 성인 종합 말고는 서양인 표준값이에요. 성별 표준값이 있는 분석법은 여·남·전체에서 고를 수 있어요.\n• [보고서]를 누르면 환자 정보·트레이싱·요약·분석표가 A4로 정리돼요. 위쪽 단추로 여러 분석법을 함께 넣을 수 있어요. 소견을 적고 [PDF 저장]이나 [인쇄]를 누르세요.\n\n촬영 범위 밖이라 못 찾은 점은 비워 두니 직접 찍어 주세요. 위아래 어금니가 떨어진 채 찍은 CT는 아래턱과 관련된 값이 실제 교합과 달라요. 수치는 참고 자료이고 진단은 의료진이 판단해 주세요.' },
             { k:['교정','치아교정','교정 시뮬레이션','치열','가지런','투명교정','발치 교정','발치','치아 배열','덧니','앞니 넣기','돌출입','연조직','입술 변화','얼굴 변화'], a:'😁 교정 시뮬레이션: 3D Viewer에서 치아 Segment를 마친 뒤 [진단 ▸ 교정]의 [치아 이동] 탭에서 써요.\n\n• 가지런하게: [이상 배열 만들기]를 누르면 턱의 곡선과 치아 폭을 재서 치아를 가지런한 자리로 옮겨 보여 줘요.\n• 앞니 안으로 넣기: 치식에서 뺄 작은어금니를 누르면 [안으로 넣기]로 바뀌어요. 넣을 거리와 어금니가 앞으로 와도 되는 거리를 정하고 [앞니 넣기 계산]을 누르세요.\n• 기울기: 실제 교정처럼 치아가 통째로 밀리지 않고 뿌리 쪽을 축으로 치관이 더 많이 움직여요. [뿌리 조절]을 올리면 뿌리도 함께 따라와요. 치아별 표에서 치관 끝·뿌리 끝 이동과 기울기를 볼 수 있어요.\n• 연조직 변화: 얼굴 스캔을 CT에 맞춰 두면 3차원 얼굴의 입술이 함께 들어가고(스캔이 없으면 CT에서 만든 피부로 보여 줘요), 세팔로를 먼저 해 두면 옆모습 그림에 이동 뒤 윤곽이 초록색으로 겹쳐요. 윗입술은 중절치·측절치·견치가 움직인 거리로 자리마다 따로 계산하고, 견치는 3 mm를 넘으면 입술이 거의 더 따라가지 않게 했어요. ± 숫자는 사람마다 다른 폭이에요. 따라가는 정도는 조절할 수 있어요.\n• 단계 막대나 [재생]으로 과정을 보고, [이동 전 보기]로 비교하세요. 창을 닫아도 결과는 남고 화면 오른쪽 위에서 끄거나 지울 수 있어요.\n• [확정]하면 그 자리로 바뀌고 Ctrl+Z로 되돌릴 수 있어요.\n\n윗입술 변화는 18~30세 여성 48명의 교정 전후를 잰 연구의 평균으로 어림한 예측이라 사람마다 달라요. 뼈가 함께 바뀌는 것은 계산하지 않으니 뿌리·잇몸·관절 상태는 치과의사가 꼭 확인해 주세요.' },
-            { k:['크라운','크라운 디자인','보철','보철 디자인','교합기','가상 교합기','교합면','교합 조정','과로각','베넷각','지르코니아','임플란트 크라운','지대주','어버트먼트','발치 임플란트','가공치'], a:'👑 크라운 디자인: 3D Viewer에서 위아래 치아 Segment를 마친 뒤 [진단 ▸ 보철(크라운)]에서 써요.\n\n■ 발치 → 치아 이동 → 임플란트 → 크라운\n1) [진단 ▸ 교정]의 [치아 이동]에서 뽑을 치아를 누르세요. 한 번 누르면 뽑고 공간을 닫고, 한 번 더 누르면 뽑은 자리를 임플란트 심을 자리로 남겨요.\n2) 배열을 계산한 뒤 [임플란트와 크라운]을 누르면, 옮긴 배열에 맞춰 임플란트를 심고 그 축 위에 지대주와 크라운을 올려요. 크라운 창의 [빈 자리에 임플란트와 크라운 놓기]도 같은 기능이에요. 신경관 여유 등이 모자라 심지 못하는 자리는 크라운도 만들지 않고 이유를 알려 드려요.\n3) 이미 심어 둔 임플란트가 있으면 그 위에 올려요. 임플란트나 치아를 옮기면 크라운이 감춰지니 [지금 배열에 다시 만들기]를 누르세요.\n\n■ 모양과 교합\n• 반대쪽 치아가 있으면 좌우로 뒤집어 쓰고(CT에 맞춘 구강스캔이 있으면 스캔 치관을 본떠요. 어긋나 있으면 CT 치아를 쓰고 알려 드려요), 없으면 표준 치아를 이웃 치아 크기와 기울기에 맞춰 아치를 따라 놓아요.\n• 자연치에 씌우거나, 임플란트 없이 가공치로 만들 수도 있어요. 재료·색조·두께·높이·폭·돌리기도 바꿀 수 있어요.\n• 임플란트 연결은 나사 구멍이 좋은 자리로 나오면 나사, 아니면 시멘트로 정하고 직접 바꿀 수도 있어요.\n• 아래턱 과두를 기준으로 가상 교합기에 올려, 다물고 앞·옆으로 움직이며 대합치에 걸리는 교두를 둘레와 함께 완만하게 내려요. 고랑과 능선은 남아요. 빨간색은 다물 때 닿는 점, 파란색은 움직일 때 스치는 점이에요. 크라운 아래 끝(마진)은 맞춘 구강스캔의 잇몸선을 따라가요. 스캔이 없으면 편평하게 만들고 결과표에 적어 드려요. [턱 움직임 보기]를 누르면 CT의 아래턱과 맞춘 하악 구강스캔도 함께 움직여요. 과로각은 안이평면 기준이에요.\n• [STL]은 크라운을 CT와 같은 좌표로 저장해요. 지대주 STL은 [주문에 붙이기]를 누르면 함께 붙어요.\n\n지대주는 모양 참고용이라 제조사 연결부(육각 등)는 없어요. 입을 벌리고 찍은 CT는 다문 자세를 어림해서 맞춥니다. 구강스캔과 교합 채득으로 확인한 뒤 제작해 주세요.' },
+            { k:['크라운','크라운 디자인','보철','보철 디자인','교합기','가상 교합기','교합면','교합 조정','과로각','베넷각','지르코니아','임플란트 크라운','지대주','어버트먼트','발치 임플란트','가공치'], a:'👑 크라운 디자인: 3D Viewer에서 위아래 치아 Segment를 마친 뒤 [진단 ▸ 보철(크라운)]에서 써요.\n\n■ 발치 → 치아 이동 → 임플란트 → 크라운\n1) [진단 ▸ 교정]의 [치아 이동]에서 뽑을 치아를 누르세요. 한 번 누르면 뽑고 공간을 닫고, 한 번 더 누르면 뽑은 자리를 임플란트 심을 자리로 남겨요.\n2) 배열을 계산한 뒤 [임플란트와 크라운]을 누르면, 옮긴 배열에 맞춰 임플란트를 심고 그 축 위에 지대주와 크라운을 올려요. 크라운 창의 [빈 자리에 임플란트와 크라운 놓기]도 같은 기능이에요. 신경관 여유 등이 모자라 심지 못하는 자리는 크라운도 만들지 않고 이유를 알려 드려요.\n3) 이미 심어 둔 임플란트가 있으면 그 위에 올려요. 임플란트나 치아를 옮기면 크라운이 감춰지니 [지금 배열에 다시 만들기]를 누르세요.\n\n■ 모양과 교합\n• 그 자리 치아가 온전하면 그 치아를, 아니면 반대쪽 치아를 뒤집어, 둘 다 없으면 표준 치아를 써요. CT에 맞춘 구강스캔이 있으면 스캔 치관만 쓰고, 스캔이 없을 때 CT 분할 치아를 써요. 결과표에 무엇을 본떴는지 나와요.\n• [크기·위치·회전 조절]에서 전체 크기, 앞뒤 폭, 볼-혀 폭, 치관 길이, 위아래·앞뒤·볼-혀 위치, 돌리기, 기울기를 바꿀 수 있어요. 움직이는 동안 크라운이 바로 따라 움직이고, 손을 떼면 접촉과 교합을 다시 계산해요. [조절값 처음으로]로 되돌려요.\n• 예전에 찍은 CT나 구강스캔이 있으면 [지난 CT·스캔에서 이 치아 가져오기]로 잃은 치아의 치관을 그대로 가져와요. 남은 치아를 기준으로 지금 자리에 맞춰요. 지난 CT는 치아 Segment가 끝나 있어야 하고, 구강스캔은 STL·PLY·OBJ를 쓸 수 있어요.\n• 자연치에 씌우거나, 임플란트 없이 가공치로 만들 수도 있어요. 재료·색조·두께도 바꿀 수 있어요.\n• 임플란트 연결은 나사 구멍이 좋은 자리로 나오면 나사, 아니면 시멘트로 정하고 직접 바꿀 수도 있어요.\n• 아래턱 과두를 기준으로 가상 교합기에 올려, 다물고 앞·옆으로 움직이며 대합치에 걸리는 교두를 둘레와 함께 완만하게 내려요. 고랑과 능선은 남아요. 빨간색은 다물 때 닿는 점, 파란색은 움직일 때 스치는 점이에요. 크라운 아래 끝(마진)은 맞춘 구강스캔의 잇몸선을 따라가요. 스캔이 없으면 편평하게 만들고 결과표에 적어 드려요. [턱 움직임 보기]를 누르면 CT의 아래턱과 맞춘 하악 구강스캔도 함께 움직여요. 과로각은 안이평면 기준이에요.\n• [STL]은 크라운을 CT와 같은 좌표로 저장해요. 지대주 STL은 [주문에 붙이기]를 누르면 함께 붙어요.\n\n지대주는 모양 참고용이라 제조사 연결부(육각 등)는 없어요. 입을 벌리고 찍은 CT는 다문 자세를 어림해서 맞춥니다. 구강스캔과 교합 채득으로 확인한 뒤 제작해 주세요.' },
             { k:['data','데이터 버튼','데이타 버튼','환자 데이터','환자 파일','구강스캔 불러오기','ios 불러오기','뷰어에 드롭','드래그'], a:'🗂️ 환자 데이터 불러오기: 3D Viewer 왼쪽 [DATA]를 누르면 지금 환자의 CT·스캔·사진이 저장된 곳과 상관없이 미리보기 그림으로 한꺼번에 나와요. 누르거나 화면으로 끌어 놓으면 열려요. 메인 화면의 파일카드를 뷰어로 끌어 놓아도 돼요. 파일을 찾지 못하면 그 이유를 화면에 알려 드려요.' },
             { k:['3D 화면이 하얘요','3D 안 보임','하얀 화면','검은 화면','빈 화면','그래픽 오류','GPU','셰이더','3D 멈춤'], a:'🖥️ 3D 화면이 비면 그래픽 카드가 잠깐 멈춘 거예요. 뷰어가 스스로 다시 연결하고, 그동안에도 단면·파노라마·측정은 쓸 수 있어요. 안내가 계속 보이면 [3D 다시 연결]을 누르고, 그래도 안 되면 작업을 저장한 뒤 작업 표시줄 오른쪽 Alpha K 아이콘 ▸ 종료로 앱을 완전히 끄고 다시 실행해 주세요. PC 앱은 최신 버전으로 설치해 두면 이런 일이 줄어요.' },
             { k:['파일카드 갱신','카드 새로고침','화면 초기화','스크롤','선택 풀림','깜빡임'], a:'🗂️ 파일카드는 저장·환자 연결·환자 다시 누르기를 해도 보던 자리와 골라 둔 카드가 그대로 이어집니다. 새 파일은 끌기나 누르기가 끝난 뒤 자연스럽게 들어옵니다. 다른 환자에 다녀와도 마지막에 보던 자리로 돌아옵니다.' },
             { k:['저장한 작업','저장 파일','작업 파일','akv','저장 다시 열기','저장하기','뷰어 저장','하얀 화면','흰 화면','이어서'], a:'💾 3D Viewer 작업 저장과 다시 열기\n\n[저장]을 누르면 CT·모델·맞춘 스캔·임플란트·크라운·교정·세팔로·측정·기록이 작업 파일(.akv) 하나에 담겨 주 폴더에 저장돼요. 메인 화면의 파일카드나 3D Viewer의 [DATA]에서 그 파일을 열면 저장할 때 그대로 이어서 쓸 수 있어요. 파일을 뷰어로 끌어 놓아도 돼요.\n\n• CT 원본이 줄지 않고 들어가므로 수백 MB가 될 수 있어요. 디스크 여유를 확인하세요.\n• 예전에 HTML로 저장한 파일도 3D Viewer에서 CT와 모델이 열려요. 임플란트·크라운·교정은 그때 담기지 않아 다시 만들어야 해요.\n• 저장하기 전의 실행 취소 이력은 담기지 않아요.' },
             { k:['교정 의뢰서','교정 주문','교정 장치','투명교정장치','유지장치','리테이너','하와이안','확장장치','간접부착','셋업 모델','스플린트','공간유지장치'], a:'🦷 교정 의뢰서: 의뢰서의 품목마다 [보철 | 교정]을 고를 수 있어요. [교정]을 누르고 장치 종류(투명교정장치, 유지장치, 확장장치, 브라켓 간접부착 트레이, 셋업 모델 등)를 고르면 단계 수·판 두께·부착물·뺄 치아처럼 그 장치에 필요한 칸만 나와요.\n\n• 상세 의뢰서의 금액은 수가 × 개수예요(치아 수를 곱하지 않아요). 투명교정 1단계 수가를 쓰면 단계 수가 개수로 들어가고, 직접 고칠 수 있어요.\n• 기공소가 교정 수가를 등록하지 않았으면 장치만 골라 보내세요. 금액은 기공소가 정해요.\n• 3D Viewer 교정 보고서의 [주문에 붙이기]는 단계 수와 뺄 치아를 이 칸에 채워 줘요.' },
+            { k:['골충진','골이식','상악동 거상','상악동 거상술','사이너스 리프트','sinus lift','뼈이식','골밀도','D1','D4','D5','뼈가 부족','충진량','골이식 양','cc'], a:'🦴 골충진 계획: [진단 ▸ 보철(임플란트)]에서 임플란트를 누르면 제품 아래에 나와요.\n\n• 상악동 골충진(주황): 임플란트 끝이 상악동에 닿거나 여유가 모자라면 저절로 켜져요. 상악동 바닥까지 남은 뼈, 바닥을 올릴 높이, 채울 부피(cc)를 보여 줘요. [끝 위 여유]와 [옆으로 넓히기]로 범위를 바꿔요. 상악동 Segment가 있어야 해요.\n• 둘레 골충진 권장(연두): 임플란트 둘레에서 CT 값이 낮은 곳과 뽑은 자리의 빈 곳을 표시하고 부피를 재요. D1~D5 비율이 막대로 나오고, [둘레 두께]와 [채울 기준]을 바꿀 수 있어요.\n• 임플란트를 끌거나 값을 바꾸면 바로 다시 재고, 3D·단면·파노라마·보고서에 같이 나와요. 체크를 끄면 빠져요.\n• 자동 배치는 상악동까지 뼈가 모자라면 골충진을 전제로 자리를 잡고 알려 드려요. 남은 뼈가 1 mm보다 적으면 놓지 않아요.\n\n부피는 임플란트가 차지하는 만큼을 뺀 공간의 크기예요. 재료가 다져지고 흡수되는 양은 들어 있지 않아요. CT 값은 장비마다 달라 D1~D5는 어림값이고, 치료 여부와 양은 의료진이 정해 주세요.' },
+            { k:['지난 치아','예전 CT','옛날 CT','예전 스캔','상실한 치아','빠진 치아 복원','기존 치아 크라운'], a:'🦷 예전에 찍은 CT나 구강스캔에 있던 치아를 크라운으로 쓸 수 있어요. [진단 ▸ 보철(크라운)]에서 치아 번호를 고르고 [지난 CT·스캔에서 이 치아 가져오기]를 누르면 그 환자의 CT와 3D 파일이 나와요. 하나를 고르면 남은 치아를 기준으로 지금 자리에 맞춰 가져와요. 다른 파일은 [내 PC에서 찾기]로 고르세요. 맞지 않으면 가져오지 않고 이유를 알려 드려요. 치아 하나만 든 파일은 기준이 될 이웃이 없어 자리를 어림하니 꼭 확인해 주세요.' },
             { k:['새 기능','업데이트 내용','바뀐 점','버전','앱 버전','최신 버전','새로고침','화면 업데이트','업데이트 날짜'], a:'🆕 새 기능과 버전 확인\n\n계정 아이콘을 누르면 왼쪽 메뉴에 나오는 [설정 ▸ 새 기능]에서 바뀐 내용과 화면 업데이트 날짜를 볼 수 있어요.\n\n• 대부분의 새 기능은 화면 업데이트로 들어와요. 앱을 다시 설치하지 않아도 되고 앱 버전 숫자도 그대로예요.\n• 앱을 켜 둔 동안 새 화면이 나오면 아래쪽에 안내가 떠요. 작성 중인 내용을 저장하고 [새로고침]을 누르세요.\n• 앱 프로그램이 바뀔 때만 버전 숫자가 올라가고, 그때는 앱이 업데이트를 따로 안내해요.' },
             { k:['보고서','보고서 수정','보고서 편집','레포트 편집','크라운 보고서','크라운 레포트','주문에 붙이기','주문 첨부','주문서 자동완성','주문서 자동 입력','설계 첨부','reference'], a:'📄 보고서 고치기와 주문에 붙이기\n\n세팔로·임플란트·크라운 보고서는 화면에서 글자를 눌러 바로 고칠 수 있어요. 고친 곳은 밑줄로 보이고, 넣을 내용을 바꿔도 남아요. [고친 글자 되돌리기]로 처음 글로 돌아갑니다. [PDF 저장]과 [인쇄]에는 고친 글이 들어가요.\n\n[주문에 붙이기]를 누르면\n• 보고서 PDF와 설계 STL(크라운·지대주·서지컬 가이드)이 주문서에 참고 파일로 붙어요.\n• 환자 정보, 치식, 품목, 픽스처, 쉐이드, 메모가 주문서의 빈칸에 채워져요. 이미 적어 둔 칸은 바꾸지 않아요.\n• 열린 주문서가 없으면 이 기기에 14일 동안(최대 12개) 보관했다가, 하루 안에 주문서를 열면 자동으로 채우고 그 뒤에는 주문서 위쪽 [채우기]로 넣을 수 있어요.\n• 주문서에 다른 환자가 적혀 있으면 채우지 않아요.\n\n치식·픽스처·쉐이드 칸에는 설계값이 들어가고, 보고서에서 고친 글은 주문서 메모 맨 앞에 "고친 내용"으로 적혀요. 두 값이 다르면 주문서 칸을 직접 고쳐 주세요. 품목과 금액은 주문 전에 꼭 확인해 주세요.' },
             { k:['ios 정합','스캔 정합','구강스캔 정합','ct ios','ct + ios','치관 분리','치관','치근','스캔+치아','치아 합치기','스캔 치아'], a:'🦷 구강스캔 + CT 치아: 3D Viewer에서 CT를 연 다음 상악·하악 구강스캔(STL·PLY·OBJ)을 끌어 놓으세요. CT 치아 Segment 결과가 있으면 창에서 [맞추기만] 또는 [치관 나누기]를 고를 수 있어요. [맞추기만]은 스캔을 CT 치아에 맞추기만 하고, [치관 나누기]는 치관을 하나씩 나눠 CT 치근과 붙인 온전한 치아까지 만들어요(약 30초~1분). 고르기 전에는 아무것도 자동으로 실행되지 않아요. 치아 결과가 아직 없으면 [모델 ▸ 스캔+치아] 창에서 함께 실행할 수 있어요.\n\n창에서 합친 치아·분리한 치관·잇몸·스캔 원본·CT 치아를 따로 켜고 끄고, 맞춤 오차(mm)도 볼 수 있어요. STL은 [STL 폴더 열기]에 치아별로 저장됩니다.\n\n[치관 나누기]는 Alpha K PC 앱 2.0.26 이상에서 되고, 스캔과 CT는 이 PC 밖으로 나가지 않아요. 결과는 원본과 함께 꼭 확인해 주세요.' },
@@ -25372,13 +25301,13 @@ body:has(#mc-ov) #rc-newbar{display:none}
 (function(){
     const api=(p,b)=>fetch(API_URL+p,b?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}:undefined).then(async r=>{ const j=await r.json().catch(()=>({})); return {ok:r.ok,status:r.status,j}; }).catch(()=>({ok:false,status:0,j:{error:'서버에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요.'}}));
     const E=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-    const DOC={biz:'사업자등록증',lic:'면허증·자격증'}, STAT={none:'신청 전',draft:'작성 중',submitted:'제출함',returned:'보완 필요'};
+    const DOC={biz:'사업자등록증',lic:'면허증·자격증'}, STAT={none:'신청 전',draft:'작성 중',submitted:'제출함',returned:'보완 필요',filing:'KICC 접수 중',filed:'KICC 접수'};
     // [이름, 제목, 도움말, 예시, 숫자칸, 넓게]
     const F=[['사업자 정보',[['company','상호','사업자등록증과 똑같이','',0],['biz_no','사업자등록번호','','123-45-67890',1],['corp_no','법인등록번호','','13자리',1],['capital','자본금 (원)','','50000000',1],['open_date','개업일','','20150302',1],['branch_date','지점 오픈일','지점만 · 선택','20200101',1],['industry','업종','','예: 제조업',0],['item','판매하는 상품','실제로 파는 것','예: 치과기공물',0]]],
         ['대표자와 연락처',[['ceo','대표자명','','',0],['ceo_rrn','대표자 주민등록번호','암호화해 보관','13자리',1],['ceo_phone','대표자 휴대폰','전자계약 문자를 받는 번호','010-0000-0000',1],['biz_phone','사업장 전화번호','','02-000-0000',1],['fax','팩스','없으면 비워 두세요','',1],['email','이메일','','',0],['agent_name','대리인 이름','대리인이 계약할 때만','',0],['agent_phone','대리인 휴대폰','','',1]]],
         ['사업장 주소',[['zip','우편번호','','',1],['addr','주소','','[주소 찾기]를 눌러 주세요',0,1],['addr_detail','상세 주소','','예: 4층 402호',0,1],['url','홈페이지 주소','없으면 비워 두세요','https://',0,1]]]];
     const NAME={kind:'사업자 구분',ceo_birth:'대표자 주민등록번호'}; F.forEach(g=>g[1].forEach(f=>NAME[f[0]]=f[1]));
-    const CONSENT='<b>받는 곳</b> 한국정보통신㈜(KICC), KICC를 통해 가맹점을 심사하는 카드사<br><b>쓰는 목적</b> 카드결제 가맹점 심사, 전자계약 안내, 가맹점 번호(MID) 발급<br><b>보내는 항목</b> 상호, 사업자등록번호, 법인등록번호·자본금(법인), 개업일, 업종·상품, 대표자명, 대표자·대리인 휴대폰, 전화·팩스, 이메일, 사업장 주소, 홈페이지 주소, 사업자등록증·면허증 사본<br><b>보관 기간</b> 받는 곳에서 심사와 계약 목적을 다할 때까지(법에서 보관을 정한 경우 그 기간)<br><b>동의하지 않을 권리</b> 동의하지 않아도 회원 이용은 가능하지만, 카드결제 신청은 할 수 없습니다.',
+    const CONSENT='<b>받는 곳</b> 한국정보통신㈜(KICC), KICC를 통해 가맹점을 심사하는 카드사<br><b>쓰는 목적</b> 카드결제 가맹점 심사, 전자계약 안내, 가맹점 번호(MID) 발급<br><b>보내는 항목</b> 상호, 사업자등록번호, 법인등록번호·자본금(법인), 개업일, 업종·상품, 대표자명, 대표자·대리인 휴대폰, 전화·팩스, 이메일, 사업장 주소, 홈페이지 주소, 사업자등록증·면허증 사본<br><b>보관 기간</b> 받는 곳에서 심사와 계약 목적을 다할 때까지(법에서 보관을 정한 경우 그 기간)<br><b>상점에 표시</b> 카드사 심사와 구매자 안내를 위해 상호, 대표자명, 사업자등록번호, 주소, 전화, 이메일을 내 상점 하단에 공개합니다.<br><b>동의하지 않을 권리</b> 동의하지 않아도 회원 이용은 가능하지만, 카드결제 신청은 할 수 없습니다.',
         CONSENT_RRN='<b>항목</b> 대표자 주민등록번호 13자리<br><b>쓰는 곳</b> 한국정보통신㈜(KICC) 등 PG사, 카드사 등 카드결제 관련 회사<br><b>쓰는 목적</b> 카드결제 가맹 가입 신청과 심사. 이 가맹 가입을 위해서만 위 회사에 전달하며, 그 밖의 제3자에게 제공하거나 다른 목적으로 쓰지 않습니다.<br><b>보관 기간</b> 암호화해 보관하고 가맹점 번호(MID) 발급, 반려 또는 회원 탈퇴 때 바로 지웁니다. 전달받은 회사는 관련 법에서 정한 기간 동안 보관합니다.<br><b>동의하지 않을 권리</b> 동의하지 않아도 회원 이용은 가능하지만, 카드결제 신청은 할 수 없습니다.';
     let V=null, busy=false, dirty=false;
     const shut=()=>{ const o=document.getElementById('mc-ov'); if(o)o.remove(); V=null; dirty=false; };
@@ -25406,7 +25335,7 @@ body:has(#mc-ov) #rc-newbar{display:none}
         const inp=f=>'<div class="input-group'+(f[5]?' w':'')+'"><label for="mc-'+f[0]+'">'+f[1]+(f[2]?' <small>'+f[2]+'</small>':'')+'</label><input id="mc-'+f[0]+'" data-k="'+f[0]+'" value="'+E(d[f[0]])+'" placeholder="'+E(f[0]==='ceo_rrn'&&V.rrn_set?d.ceo_birth+'-●●●●●●● 저장됨':f[3])+'"'+(f[4]?' inputmode="numeric"':'')+(f[0]==='ceo_rrn'?' maxlength="14" style="-webkit-text-security:disc"':'')+' autocomplete="off"><div class="er" data-e="'+f[0]+'"></div></div>';
         const o=frame('카드결제 신청',state+'<h4>사업자 구분</h4><div class="seg"><label><input type="radio" name="mc-kind" value="personal"'+(d.kind==='personal'?' checked':'')+'>개인사업자</label><label><input type="radio" name="mc-kind" value="corp"'+(d.kind==='corp'?' checked':'')+'>법인사업자</label></div><div class="er" data-e="kind"></div>'
             +F.map(g=>'<h4>'+g[0]+(g[0]==='사업장 주소'?' <button type="button" class="btn btn-outline" data-addr style="padding:6px 12px;margin-left:8px">주소 찾기</button>':'')+'</h4><div class="g">'+g[1].map(inp).join('')+'</div>').join('')
-            +'<h4>서류</h4><div data-docs></div><div class="er" data-e="doc_biz"></div><h4>정보 제공 동의</h4><div class="ag">'+CONSENT+'</div><label class="ck"><input type="checkbox" data-consent>위 정보를 KICC와 카드사에 제공하는 데 동의합니다. 신청자가 대표자가 아니면 대표자의 동의를 받았습니다.</label><div class="er" data-e="consent"></div><h4>주민등록번호 이용 동의</h4><div class="ag">'+CONSENT_RRN+'</div><label class="ck"><input type="checkbox" data-consent_rrn>카드결제 가맹 가입을 위해 대표자 주민등록번호를 KICC 등 PG사와 카드결제 관련 회사에 전달하는 데 동의합니다.</label><div class="er" data-e="consent_rrn"></div>',
+            +'<h4>서류</h4><div data-docs></div><div class="er" data-e="doc_biz"></div><h4>정보 제공 동의</h4><div class="ag">'+CONSENT+'</div><label class="ck"><input type="checkbox" data-consent>위 정보를 KICC와 카드사에 제공하고 사업자 정보를 상점 하단에 표시하는 데 동의합니다. 신청자가 대표자가 아니면 대표자의 동의를 받았습니다.</label><div class="er" data-e="consent"></div><h4>주민등록번호 이용 동의</h4><div class="ag">'+CONSENT_RRN+'</div><label class="ck"><input type="checkbox" data-consent_rrn>카드결제 가맹 가입을 위해 대표자 주민등록번호를 KICC 등 PG사와 카드결제 관련 회사에 전달하는 데 동의합니다.</label><div class="er" data-e="consent_rrn"></div>',
             '<button type="button" class="btn btn-outline" data-save>'+(sent?'작성 중으로 저장':'임시 저장')+'</button><button type="button" class="btn btn-success" data-send>'+(sent?'고쳐서 다시 제출':'제출')+'</button>');
         const docs=()=>{ const h=o.querySelector('[data-docs]'); h.innerHTML=docRow('biz',1)+docRow('lic',0);
             h.querySelectorAll('[data-see]').forEach(b=>b.onclick=()=>showDoc(V.user,b.dataset.see)); h.querySelectorAll('[data-up]').forEach(b=>b.onclick=()=>h.querySelector('[data-file='+b.dataset.up+']').click());
@@ -25457,6 +25386,83 @@ body:has(#mc-ov) #rc-newbar{display:none}
     window.addEventListener('keydown',e=>{ if(e.key!=='Escape') return; const p=document.getElementById('mc-pic'); if(!p&&!document.getElementById('mc-ov')) return; e.preventDefault(); e.stopPropagation(); if(p) p.lastChild.click(); else tryShut(); },true);
 })();
 </script>
+<!-- 관리자: KICC 접수(서류 만들기·메일 접수) -->
+<style>
+#kicc-box{margin-bottom:14px;border:1px solid var(--border-color);border-radius:12px;padding:14px;font-size:13px;color:var(--text-main)}
+#kicc-box h4{margin:0 0 8px;font-size:15px}#kicc-box .r{display:flex;gap:10px;align-items:flex-start;padding:9px 0;border-top:1px solid var(--border-color)}#kicc-box .r input{margin-top:3px;width:16px;height:16px;flex:none}
+#kicc-box .r>div{flex:1;min-width:0}#kicc-box small{color:var(--text-sub);font-size:12px;line-height:1.6}#kicc-box .no{color:var(--danger);font-size:12px;line-height:1.6}
+#kicc-box .bt{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}#kicc-box .btn{padding:9px 13px;font-size:13px}#kicc-box .btn:disabled{opacity:.45;cursor:default}#kicc-box .s{padding:5px 10px;font-size:12px}
+#kicc-box details{border-top:1px solid var(--border-color);margin-top:12px;padding-top:10px}#kicc-box summary{cursor:pointer;font-weight:700}
+#kicc-box .g{display:grid;grid-template-columns:1fr 1fr;gap:0 12px;margin-top:10px}#kicc-box .g .w{grid-column:1/-1}#kicc-box .g input{width:100%;box-sizing:border-box;min-width:0}#kicc-box .g input[type=checkbox]{width:16px;height:16px}
+#kicc-box .sl{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:8px;margin-top:10px}#kicc-box .sl>div{border:1px solid var(--border-color);border-radius:9px;padding:9px 10px;display:flex;flex-direction:column;gap:6px}
+@media(max-width:560px){#kicc-box .g{grid-template-columns:1fr}}
+</style>
+<script>
+(function(){
+    const E=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    const post=(p,b)=>fetch(API_URL+p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}).then(async r=>({ok:r.ok,r,j:r.ok&&/zip/.test(r.headers.get('content-type')||'')?null:await r.json().catch(()=>({}))})).catch(()=>({ok:false,j:{error:'서버에 연결하지 못했습니다.'}}));
+    const day=t=>t?new Date(t).toLocaleDateString('ko-KR'):'', BST={sending:'전송 확인 필요',sent:'접수함',failed:'보내지 못함',unsure:'전송 확인 필요'};
+    let D=null, busy=false; const open={};
+    // 심사 자료에 넣을 상점 화면을 실제 공개 화면에서 그린다
+    async function shoot(id){
+        for(let i=0;i<50&&!window.html2canvas;i++) await new Promise(r=>setTimeout(r,100)); if(!window.html2canvas) throw new Error('화면 그리기 기능을 불러오지 못했습니다.');
+        const r=await fetch(API_URL+'/store/'+encodeURIComponent(id)); if(!r.ok) throw new Error('상점 화면을 열지 못했습니다.'); const html=(await r.text()).replace(/(<img src=")\//g,'$1'+(API_URL||location.origin)+'/');
+        const f=document.createElement('iframe'); f.style.cssText='position:fixed;left:-3000px;top:0;width:1280px;height:760px;border:0'; f.srcdoc=html; document.body.appendChild(f);
+        try{ await new Promise((ok,no)=>{ f.onload=ok; setTimeout(()=>no(new Error('상점 화면이 열리지 않습니다.')),15000); }); await f.contentDocument.fonts.ready;
+            const b=f.contentDocument.body, H=Math.max(b.scrollHeight,760), full=await html2canvas(b,{backgroundColor:'#ffffff',useCORS:true,logging:false,scale:1.25,width:1280,height:H,windowWidth:1280,windowHeight:760});
+            const cut=y=>{ const c=document.createElement('canvas'), k=full.width/1280; c.width=full.width; c.height=Math.round(760*k); const g=c.getContext('2d'); g.fillStyle='#fff'; g.fillRect(0,0,c.width,c.height); g.drawImage(full,0,-Math.round(y*k)); return c.toDataURL('image/jpeg',.9); };
+            return {store:cut(0),footer:cut(H-760)};
+        } finally { f.remove(); }
+    }
+    const picked=()=>[...document.querySelectorAll('#kicc-box [data-u]:checked')].map(x=>x.dataset.u);
+    function sync(){ const b=document.getElementById('kicc-box'); if(!b||!D) return; const p=picked(), rs=D.rows.filter(r=>p.includes(r.user)), can=p.length&&!busy; const set=(k,v)=>{ const x=b.querySelector('[data-a='+k+']'); if(x) x.disabled=!v; };
+        set('zip',can); set('test',can); set('send',can&&!D.missing.length&&rs.every(r=>r.status==='submitted'&&!r.issues.length)); set('mark',can&&rs.every(r=>r.status==='submitted')); }
+    function draw(){
+        const b=document.getElementById('kicc-box'); if(!b||!D) return; const c=D.cfg, keep=new Set(picked()), first=!b.dataset.on; b.dataset.on=1; b.querySelectorAll('details').forEach(d=>open[d.dataset.d]=d.open);
+        const row=r=>{ const ready=r.status==='submitted'&&!r.issues.length; return '<div class="r"><input type="checkbox" aria-label="'+E(r.company)+' 고르기" data-u="'+E(r.user)+'"'+((first?ready:keep.has(r.user))?' checked':'')+'><div><b>'+E(r.company||r.user)+'</b> <small>'+E(r.user)+' · '+(r.status==='filed'?'KICC 접수 '+day(r.filed_at):r.status==='filing'?'전송 확인 필요':'제출 '+day(r.submitted_at))+'</small>'
+            +(r.status!=='filed'&&r.issues.length?'<div class="no">'+r.issues.map(E).join('<br>')+'</div>':'')+(r.pdf?'<div><small>사업자등록증이 사진이 아니어서 엑셀에 넣지 않고 파일로 첨부합니다.</small></div>':'')+(r.status==='filing'?'<div class="no">메일이 KICC에 도착했는지 보낸 편지함에서 확인해 주세요.</div><div class="bt"><button type="button" class="btn btn-outline s" data-m="filed" data-n="'+E(r.user)+'">보냈음</button><button type="button" class="btn btn-outline s" data-m="submitted" data-n="'+E(r.user)+'">보내지 않음</button></div>':'')+'</div>'
+            +(r.store?'<a class="btn btn-outline s" target="_blank" rel="noopener" href="'+E(API_URL+'/store/'+encodeURIComponent(r.store))+'">상점 화면</a>':'')+(r.status==='filed'?'<button type="button" class="btn btn-outline s" data-m="submitted" data-n="'+E(r.user)+'">접수 취소</button>':'')+'</div>'; };
+        const inp=(k,l,v,x)=>'<div class="input-group'+(x&&x.w?' w':'')+'"><label for="kc-'+k+'">'+l+'</label><input id="kc-'+k+'" data-c="'+k+'" type="'+((x&&x.t)||'text')+'" value="'+E(v)+'" placeholder="'+E((x&&x.p)||'')+'" autocomplete="'+(x&&x.t==='password'?'new-password':'off')+'"></div>';
+        b.innerHTML='<h4>KICC 접수</h4><small>고른 가맹점의 취합본, 카드사 심사요청서, 결제경로 PPT, 사업자등록증을 만들어 메일로 접수합니다. 생년월일은 KICC 양식대로 6자리만 들어갑니다.</small>'
+            +'<div style="margin-top:10px">'+(D.rows.map(row).join('')||'<div class="r"><small>제출된 신청이 없습니다.</small></div>')+'</div>'
+            +(D.missing.length?'<div class="no" style="margin-top:10px"><b>접수 전에 채울 것</b><br>'+D.missing.map(E).join('<br>')+'</div>':'')
+            +'<div class="bt"><button type="button" class="btn btn-success" data-a="send">KICC에 접수</button><button type="button" class="btn btn-outline" data-a="test">나에게 먼저 보내기</button><button type="button" class="btn btn-outline" data-a="zip">서류 내려받기</button><button type="button" class="btn btn-outline" data-a="mark">직접 보냈음으로 표시</button></div><div data-st role="status" style="margin-top:8px"></div>'
+            +'<details data-d="cfg"'+(open.cfg?' open':'')+'><summary>메일 설정</summary><div class="g">'+inp('to','받는 주소 (여러 개는 ; 로 구분)',c.to,{w:1})+inp('from','보내는 메일 주소',c.from,{p:'예: name@gmail.com'})+inp('pass','앱 비밀번호','',{t:'password',p:c.pass_set?'저장됨. 바꿀 때만 입력':'메일 서비스에서 발급'})+inp('host','보내는 메일 서버',c.host)+inp('port','포트',c.port)+inp('test_id','심사용 로그인 아이디',c.test_id)+inp('test_pw','심사용 로그인 비밀번호','',{t:'password',p:c.test_pw_set?'저장됨. 바꿀 때만 입력':'심사용으로 만든 회원만 쓰세요'})
+            +'<label class="w" style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-c="ppt"'+(c.ppt?' checked':'')+'> 결제경로 PPT 함께 보내기</label></div><div class="bt"><button type="button" class="btn btn-success" data-a="save">설정 저장</button></div></details>'
+            +'<details data-d="shot"'+(open.shot?' open':'')+'><summary>결제경로 PPT 공용 화면 '+D.slots.filter(s=>s.set).length+'/'+D.slots.length+'</summary><small>모든 가맹점의 PPT에 함께 들어갑니다. 상점 화면과 하단 사업자 정보는 자동으로 만들어집니다. 환자나 고객 정보가 보이지 않는 화면을 올려 주세요.</small><div class="sl">'+D.slots.map(s=>'<div><b>'+E(s.t)+'</b><small>'+(s.set?'올림':s.must?'필요':'선택')+'</small><div class="bt" style="margin:0"><button type="button" class="btn btn-outline s" data-up="'+s.k+'">'+(s.set?'바꾸기':'올리기')+'</button>'+(s.set?'<button type="button" class="btn btn-outline s" data-see="'+s.k+'">보기</button>':'')+'</div></div>').join('')+'</div><input type="file" accept="image/png,image/jpeg" data-file style="display:none"></details>'
+            +(D.batches.length?'<details data-d="log"'+(open.log?' open':'')+'><summary>접수 기록</summary>'+D.batches.map(x=>'<div class="r"><div><b>'+E(BST[x.status]||x.status)+'</b> <small>'+new Date(x.at).toLocaleString('ko-KR')+' · '+x.users.length+'곳 · '+E(x.recipients)+'</small>'+(x.note?'<div class="no">'+E(x.note)+'</div>':'')+'</div></div>').join('')+'</details>':'');
+        sync();
+    }
+    const say=t=>{ const s=document.querySelector('#kicc-box [data-st]'); if(s) s.textContent=t||''; };
+    async function load(){ const b=document.getElementById('kicc-box'); if(!b||busy) return; try{ const r=await fetch(API_URL+'/api/admin/kicc-ready'), j=await r.json(); if(!r.ok) throw new Error(j.error); if(busy) return; if(b.contains(document.activeElement)&&document.activeElement.matches('[data-c]')) return; D=j; draw(); }catch(e){ if(!D) b.textContent='접수 목록을 불러오지 못했습니다. 창을 닫았다가 다시 열어 주세요.'; } }
+    window.loadKiccMailConfig=load;
+    const again=()=>{ busy=false; load(); try{ loadPendingApprovals(); }catch(_){} };
+    async function go(mode){
+        const us=picked(), rs=D.rows.filter(r=>us.includes(r.user)); if(!us.length||busy) return;
+        if(mode==='send'&&!confirm('아래 '+rs.length+'곳을 KICC에 접수할까요?\n\n'+rs.map(r=>'· '+r.company).join('\n')+'\n\n받는 주소: '+D.cfg.to+'\n접수한 뒤에는 가맹점이 신청 내용을 고칠 수 없습니다.')) return;
+        if(mode==='test'&&!confirm(D.cfg.from+' 주소로 시험 메일을 보낼까요? KICC에는 가지 않습니다.')) return;
+        busy=true; sync(); let shots={}, ok=true;
+        try{ if(D.cfg.ppt) for(const r of rs){ say('상점 화면을 만드는 중 · '+r.company); if(r.store) shots[r.user]=await shoot(r.store); }
+            say(mode==='zip'?'서류를 만드는 중입니다.':'서류를 만들어 보내는 중입니다. 창을 닫지 마세요.'); const x=await post('/api/admin/kicc-file',{mode,users:us,shots}); if(!x.ok) throw new Error(x.j.error||'처리하지 못했습니다.');
+            if(mode==='zip'){ const u=URL.createObjectURL(await x.r.blob()), a=document.createElement('a'); a.href=u; a.download='KICC접수_'+new Date(Date.now()+32400000).toISOString().slice(0,10).replace(/-/g,'')+'.zip'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(u),10000); showToast('서류를 내려받았습니다.'); }
+            else showToast(mode==='test'?x.j.to+' 주소로 시험 메일을 보냈습니다.':x.j.sent.length+'곳을 KICC에 접수했습니다.');
+        }catch(e){ ok=false; busy=false; await load(); say(e.message); sync(); }
+        if(ok){ say(''); if(mode==='send') again(); else { busy=false; sync(); } }
+    }
+    document.addEventListener('change',e=>{ if(e.target.matches&&e.target.matches('#kicc-box [data-u]')) sync(); });
+    document.addEventListener('click',async e=>{ const t=e.target.closest&&e.target.closest('#kicc-box button'); if(!t||busy) return; const b=document.getElementById('kicc-box'), a=t.dataset.a;
+        if(a==='zip'||a==='test'||a==='send') return go(a);
+        if(a==='mark'){ const us=picked(); if(!confirm(us.length+'곳을 KICC에 접수한 것으로 표시할까요? 메일은 보내지 않습니다.')) return; const x=await post('/api/admin/kicc-mark',{users:us,to:'filed'}); if(!x.ok) return showToast(x.j.error||'바꾸지 못했습니다.'); return again(); }
+        if(t.dataset.m){ if(t.dataset.m==='submitted'&&!confirm('접수 전 상태로 되돌릴까요? 가맹점이 신청 내용을 다시 고칠 수 있습니다. 이미 보낸 메일은 취소되지 않습니다.')) return; const x=await post('/api/admin/kicc-mark',{users:[t.dataset.n],to:t.dataset.m}); if(!x.ok) return showToast(x.j.error||'바꾸지 못했습니다.'); return again(); }
+        if(a==='save'){ const c={}; b.querySelectorAll('[data-c]').forEach(i=>c[i.dataset.c]=i.type==='checkbox'?i.checked:i.value.trim()); t.disabled=true; const x=await post('/api/admin/kicc-config',c); t.disabled=false; if(!x.ok) return showToast(x.j.error||'저장하지 못했습니다.'); showToast('설정을 저장했습니다.'); return load(); }
+        if(t.dataset.see){ const r=await fetch(API_URL+'/api/admin/kicc-shot/'+t.dataset.see); if(!r.ok) return showToast('그림을 열지 못했습니다.'); const u=URL.createObjectURL(await r.blob()), p=document.createElement('div'); p.id='mc-pic'; p.innerHTML='<img alt="공용 화면"><button type="button" class="btn btn-outline" style="position:absolute;top:14px;right:14px;background:#15171b;color:#fff">닫기</button>'; p.firstChild.src=u; p.lastChild.onclick=()=>{ p.remove(); URL.revokeObjectURL(u); }; document.body.appendChild(p); return; }
+        if(t.dataset.up){ const f=b.querySelector('[data-file]'); f.onchange=()=>{ const x=f.files[0]; f.value=''; if(!x) return; if(x.size>5*1048576) return showToast('5MB 이하 그림만 올릴 수 있습니다.'); const rd=new FileReader(); rd.onload=async()=>{ const y=await post('/api/admin/kicc-shot',{slot:t.dataset.up,b64:rd.result}); if(!y.ok) return showToast(y.j.error||'올리지 못했습니다.'); load(); }; rd.readAsDataURL(x); }; f.click(); }
+    });
+    // 상점 하단 사업자 정보
+    window._storeBizFoot=async function(el,id){ if(!el||!id) return; const own=el.id==='market-biz'; if(own) el.innerHTML=''; el.dataset.biz=id; let b=[]; try{ b=(await (await fetch(API_URL+'/api/store/'+encodeURIComponent(id)+'/biz')).json()).biz||[]; }catch(_){} if(el.dataset.biz!==String(id)||!b.length||(!own&&(!window.__msgrCurrentStore||String(window.__msgrCurrentStore.id)!==String(id)))) return;
+        const d=document.createElement('div'); d.className='store-biz'; d.style.cssText='margin-top:18px;padding:14px;border:1px solid var(--border-color);border-radius:10px;background:var(--panel-bg,#fff);color:var(--text-sub);font-size:12.5px;line-height:1.8;overflow-wrap:anywhere'; d.innerHTML='<b style="color:var(--text-main)">사업자 정보</b><br>'+b.map(x=>E(x[0])+' '+E(x[1])).join('<br>'); el.querySelectorAll('.store-biz').forEach(x=>x.remove()); el.appendChild(d); };
+})();
+</script>
 <!-- 새 기능 안내: 배포할 때마다 맨 위 rc-release 값과 아래 REL 목록을 함께 바꾼다(앱 설치 버전과 별개) -->
 <style>
 #rc-new{position:fixed;inset:0;z-index:2147483000;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;padding:18px}
@@ -25475,7 +25481,9 @@ body:has(#mc-ov) #rc-newbar{display:none}
     const ID=(document.querySelector('meta[name="rc-release"]')||{}).content||''; if(!ID) return;
     const REL=[
         { d:'2026-12-28', g:[
-            ['카드결제 신청',['[계정 설정 ▸ 카드결제 신청]에서 카드결제를 받기 위한 신청서를 쓰고 제출합니다.','사업자등록증 같은 가입 서류는 본인과 관리자만 볼 수 있습니다.']] ] },
+            ['카드결제 신청',['[계정 설정 ▸ 카드결제 신청]에서 카드결제를 받기 위한 신청서를 쓰고 제출합니다.','사업자등록증 같은 가입 서류는 본인과 관리자만 볼 수 있습니다.','신청을 제출하면 상점 하단에 사업자 정보가 표시됩니다.']],
+            ['3D Viewer · 크라운',['크라운이 그 자리의 원래 치아나 반대쪽 치아 크기와 위치를 지키고, 끝과 잇몸선까지 높이가 맞습니다.','[크기·위치·회전 조절]로 크라운을 보면서 직접 맞춥니다.','예전에 찍은 CT나 구강스캔에서 잃은 치아의 치관을 가져와 크라운으로 씁니다.']],
+            ['3D Viewer · 임플란트',['상악동까지 뼈가 모자라면 채울 높이와 부피를 보여 줍니다.','임플란트 둘레의 골밀도(D1~D5)와 골충진 권장 범위, 부피를 보여 줍니다.']] ] },
         { d:'2026-12-24', g:[
             ['파일카드',['저장하거나 환자를 다시 눌러도 파일카드가 새로 그려지지 않고, 보던 자리와 골라 둔 카드가 그대로 이어집니다.']],
             ['3D Viewer · 안정성',['그래픽 카드가 멈춰도 단면과 측정은 계속 쓸 수 있고, 3D 화면은 스스로 다시 연결합니다.']],
