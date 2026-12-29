@@ -901,6 +901,17 @@ const db = new sqlite3.Database(DB_PATH, (err) => {
     if (err) console.error("데이터베이스 연결 실패:", err);
     else console.log("데이터베이스 원장 연결 성공");
 });
+// 거래(BEGIN~COMMIT/ROLLBACK)는 한 번에 하나씩 차례로 한다. 겹치면 'transaction within a transaction' 오류로 서버가 꺼진다.
+const _txQ = []; let _txOn = null;
+function _txNext(){ if (_txOn || !_txQ.length) return; const one = _txOn = { fn:_txQ.shift() }; one.t = setTimeout(() => { if (_txOn !== one) return; console.error('⚠️ 끝나지 않은 거래를 되돌립니다.'); db.run('ROLLBACK'); }, 15000); try { db.serialize(one.fn); } catch (e) { console.error('거래 오류:', e && e.message); db.run('ROLLBACK'); } }
+function _tx(fn){ _txQ.push(fn); _txNext(); }
+const _dbRun0 = db.run.bind(db);
+db.run = function (q, ...a) {
+    if (q !== 'COMMIT' && q !== 'ROLLBACK') return _dbRun0(q, ...a); const cb = a.find(x => typeof x === 'function'), one = _txOn;
+    return _dbRun0(q, function (e) { if (e) { console.error('거래 ' + q + ' 오류:', e.message); if (q === 'COMMIT') _dbRun0('ROLLBACK', () => {}); } if (one && _txOn === one) { clearTimeout(one.t); _txOn = null; setImmediate(_txNext); } if (cb) cb.call(this, e); });
+};
+// 카드 취소 기록처럼 되돌아가면 안 되는 한 줄 쓰기: 다른 거래에 섞이지 않게 차례를 기다린다
+const _txRun = (q, p) => new Promise((ok, no) => _tx(() => { db.run('BEGIN IMMEDIATE'); db.run(q, p || [], function (e) { const r = this; if (e) { db.run('ROLLBACK'); return no(e); } db.run('COMMIT', (ce) => ce ? no(ce) : ok(r)); }); }));
 // ⚡ [동시접속 대비] SQLite 동시성 튜닝 — WAL: 쓰기 중에도 읽기 동시 허용(기존 delete=전체잠금 직렬화 해소).
 //   busy_timeout: 경합 시 즉시 SQLITE_BUSY 에러 대신 대기. synchronous=NORMAL: WAL에서 안전+성능 균형.
 db.serialize(() => {
@@ -1108,10 +1119,15 @@ function initTables() {
             approvalNo TEXT,                     -- 카드 승인번호
             pay_method TEXT DEFAULT 'card',
             fail_reason TEXT,
+            own_mid TEXT, purpose TEXT, cancels TEXT,   -- 가맹점 MID로 낸 결제 / 시험 결제 / 취소 내역 JSON
             raw TEXT,                            -- PG 원응답 JSON(감사·대사)
             created_at TEXT, updated_at TEXT, approved_at TEXT, canceled_at TEXT
         )`, () => {});
 
+        for (const c of ['own_mid','purpose','cancels']) db.run(`ALTER TABLE pg_payments ADD COLUMN ${c} TEXT`, () => {});
+        db.run(`ALTER TABLE product_orders ADD COLUMN own_mid TEXT`, () => {});   // 가맹점 MID로 낸 주문(대금은 KICC가 가맹점에 바로 입금)
+        db.run(`ALTER TABLE transactions ADD COLUMN own_mid TEXT`, () => {}); db.run(`ALTER TABLE transactions ADD COLUMN pg_moid TEXT`, () => {});
+        db.run(`CREATE TABLE IF NOT EXISTS merchant_pay (mid TEXT PRIMARY KEY, user TEXT, src TEXT, key_enc TEXT, ok_mode TEXT, ok_at TEXT, ok_by TEXT, test_at TEXT, test_err TEXT, updated_at TEXT, updated_by TEXT)`, () => {});   // key_enc=암호문
         // 🚀 [v8+] 전역 설정 (Admin 권한 비밀번호 등) — 초기값 'mars'
         db.run(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)`, () => {
             db.run(`INSERT OR IGNORE INTO settings (key, value) VALUES ('admin_password', 'mars')`, () => {});
@@ -1341,18 +1357,19 @@ let PG_MODE = 'mock';         // mock | live (레거시 스위치)
 let PG_PROVIDER = 'mock';     // mock | kicc
 let KICC_MODE = 'test';       // test | live
 let KICC_MID = '';
+let KICC_OWN = false;   // 가맹점마다 자기 MID로 결제(기본 꺼짐)
 let KICC_API_BASE_CFG = '';
 let AUTO_PAYOUT_ENABLED = false;   // 💸 정산 자동지급 ON/OFF (기본 OFF)
 let BANK_PROVIDER = 'mock';        // 🏦 mock | openbanking | firmbanking
 let ALLOWED_CARD_ISSUERS = '신한'; // 💳 허용 카드사(쉼표). 빈 문자열이면 전체 허용.
 let KICC_DISPLAY_MODE = 'auto';    // 🪟 결제창 표시방식: auto | iframe | redirect | popup
 function loadPgMode() {
-    db.all(`SELECT key,value FROM settings WHERE key IN ('pg_mode','pg_provider','kicc_mode','kicc_mid','kicc_api_base','auto_payout_enabled','bank_provider','allowed_card_issuers','kicc_display_mode')`, [], (e, rows) => {
+    db.all(`SELECT key,value FROM settings WHERE key IN ('pg_mode','pg_provider','kicc_mode','kicc_mid','kicc_api_base','auto_payout_enabled','bank_provider','allowed_card_issuers','kicc_display_mode','kicc_own')`, [], (e, rows) => {
         const m = {}; (rows || []).forEach(r => m[r.key] = r.value);
         if (m.pg_mode) PG_MODE = String(m.pg_mode).trim() || 'mock';
         if (m.pg_provider) PG_PROVIDER = String(m.pg_provider).trim() || 'mock';
         if (m.kicc_mode) KICC_MODE = String(m.kicc_mode).trim() || 'test';
-        KICC_MID = String(m.kicc_mid || '').trim();
+        KICC_MID = String(m.kicc_mid || '').trim(); KICC_OWN = m.kicc_own === '1';
         KICC_API_BASE_CFG = String(m.kicc_api_base || '').trim();
         AUTO_PAYOUT_ENABLED = String(m.auto_payout_enabled || '0').trim() === '1';
         if (m.bank_provider) BANK_PROVIDER = String(m.bank_provider).trim() || 'mock';
@@ -1427,32 +1444,32 @@ async function _kiccPost(pathUrl, body) {
     finally { clearTimeout(t); }
 }
 // 🏦 거래조회(상태조회) — 승인 타임아웃 등 '모호 상태'에서 실제 결과를 재확인(망취소 판단 근거). 규격: POST /api/trades/retrieveTransaction, 전일~당일만.
-async function _pgKiccInquiry({ shopTransactionId, transactionDate }) {
+async function _pgKiccInquiry({ shopTransactionId, transactionDate, acct }) {
     if (_kiccIsSim()) return { ok: true, found: false, raw: { sim: true } };
-    if (!KICC_MID) return { ok: false, error: 'KICC 미설정.' };
-    const body = { mallId: KICC_MID, shopTransactionId, transactionDate: transactionDate || _yyyymmdd() };   // msgAuthValue 불필요
+    if (!acct && !KICC_MID) return { ok: false, error: 'KICC 미설정.' };
+    const body = { mallId: acct ? acct.mid : KICC_MID, shopTransactionId, transactionDate: transactionDate || _yyyymmdd() };   // msgAuthValue 불필요
     const r = await _kiccPost('/api/trades/retrieveTransaction', body);
     if (!r.httpOk || !r.data) return { ok: false, error: r.error || '거래조회 실패', raw: r.data };
     return { ok: true, found: (r.data.resCd === '0000'), pgCno: r.data.pgCno, amount: Number(r.data.amount) || 0, status: r.data.statusCode || '', raw: r.data };
 }
 // 🏦 망취소(Net-Cancel) — 승인요청이 타임아웃/불명확할 때, 거래조회로 승인여부 확인 후 승인됐다면 즉시 취소(중복과금 방지). PG 심사 필수.
-async function _pgKiccNetCancel({ shopTransactionId, transactionDate, reason }) {
+async function _pgKiccNetCancel({ shopTransactionId, transactionDate, reason, acct }) {
     try {
-        const q = await _pgKiccInquiry({ shopTransactionId, transactionDate });
+        const q = await _pgKiccInquiry({ shopTransactionId, transactionDate, acct });
         if (!q.ok || !q.found || !q.pgCno) return { ok: false, needManual: true, error: '거래조회 불가 — 수기 확인 필요' };
-        const c = await _pgKiccCancel({ shopTransactionId: shopTransactionId + 'NC', pgCno: q.pgCno, amount: 0, reason: reason || '망취소' });
+        const c = await _pgKiccCancel({ shopTransactionId: shopTransactionId + 'NC', pgCno: q.pgCno, amount: 0, reason: reason || '망취소', acct });
         return c.ok ? { ok: true, canceled: true, pgCno: q.pgCno } : { ok: false, needManual: true, error: c.error };
     } catch (e) { return { ok: false, needManual: true, error: (e && e.message) || 'net-cancel 오류' }; }
 }
 // 🏦 ① 거래등록(webpay) → authPageUrl. payMethodTypeCode: '00'=일반, '81'=정기결제(빌링키) 인증.
-async function _pgKiccRegister({ shopOrderNo, amount, returnUrl, goodsName, deviceType, payMethodTypeCode }) {
+async function _pgKiccRegister({ shopOrderNo, amount, returnUrl, goodsName, deviceType, payMethodTypeCode, acct }) {
     if (_kiccIsSim()) {   // 🧪 시뮬레이터: 우리 서버의 가짜 결제창 URL 반환
         const q = new URLSearchParams({ moid: shopOrderNo, amount: String(amount || 0), g: goodsName || '결제', pm: payMethodTypeCode || '00' });
         return { ok: true, authPageUrl: PG_PUBLIC_BASE + '/api/pg/kicc/sim?' + q.toString(), sim: true, raw: { sim: true } };
     }
-    if (!KICC_MID) return { ok: false, error: 'KICC 미설정(kicc_mid).' };
+    if (!acct && !KICC_MID) return { ok: false, error: 'KICC 미설정(kicc_mid).' };
     const body = {
-        mallId: KICC_MID, shopOrderNo, amount: Number(amount),
+        mallId: acct ? acct.mid : KICC_MID, shopOrderNo, amount: Number(amount),
         payMethodTypeCode: (payMethodTypeCode || '00'), currency: '00', clientTypeCode: '00',
         returnUrl, deviceTypeCode: (deviceType === 'mobile' ? 'mobile' : 'pc'),
         orderInfo: { goodsName: _kiccSafe(goodsName, 100, '결제') }   // 금지특수문자 제거
@@ -1462,19 +1479,19 @@ async function _pgKiccRegister({ shopOrderNo, amount, returnUrl, goodsName, devi
     return { ok: true, authPageUrl: r.data.authPageUrl, raw: r.data };
 }
 // 🏦 ② 승인요청(approval) — returnUrl에서 받은 authorizationId로 매입 확정(멱등: shopTransactionId).
-async function _pgKiccApprove({ shopTransactionId, authorizationId, shopOrderNo }) {
+async function _pgKiccApprove({ shopTransactionId, authorizationId, shopOrderNo, acct }) {
     if (_kiccIsSim()) {   // 🧪 시뮬레이터: authorizationId='SIM~<moid>~<amount>~<last4>' 에서 금액·카드끝4자리 복원
         const parts = String(authorizationId || '').split('~'); const amt = Number(parts[2]) || 0; const last4 = /^\d{4}$/.test(parts[3] || '') ? parts[3] : '0000';
         return { ok: true, pgCno: 'SIMTID' + Date.now(), amount: amt, approvalNo: 'SIM' + Math.floor(Math.random() * 1e6), payMethodTypeCode: '00', cardNo: '**** **** **** ' + last4, issuerName: '신한카드', raw: { sim: true } };
     }
-    if (!KICC_MID) return { ok: false, error: 'KICC 미설정.' };
-    const body = { mallId: KICC_MID, shopTransactionId, authorizationId, shopOrderNo, approvalReqDate: _yyyymmdd() };
+    if (!acct && !KICC_MID) return { ok: false, error: 'KICC 미설정.' };
+    const body = { mallId: acct ? acct.mid : KICC_MID, shopTransactionId, authorizationId, shopOrderNo, approvalReqDate: _yyyymmdd() };
     const r = await _kiccPost('/api/ep9/trades/approval', body);
-    if (!r.httpOk || !r.data || r.data.resCd !== '0000') return { ok: false, timeout: !!r.timeout, error: (r.data && r.data.resMsg) || r.error || '승인 실패', raw: r.data };
+    if (!r.httpOk || !r.data || r.data.resCd !== '0000') return { ok: false, timeout: !(r.data && r.data.resCd), error: (r.data && r.data.resMsg) || r.error || '승인 실패', raw: r.data };
     const pi = r.data.paymentInfo || {}, ci = pi.cardInfo || {};
     // 🔐 응답 무결성 검증: msgAuthValue = HmacSHA256(pgCno + "|" + amount + "|" + transactionDate), 해시키=KICC_LICENSE_KEY.
     //   ⚠ 인코딩(hex/base64)이 규격에 미명시 → 둘 다 비교, 불일치 시 경고만(결제는 진행). 규격 확인 후 strict 차단으로 승격.
-    const key = _kiccLicenseKey();
+    const key = acct ? acct.key : _kiccLicenseKey();
     if (key && r.data.msgAuthValue && r.data.transactionDate) {
         try {
             const msg = `${r.data.pgCno}|${r.data.amount}|${r.data.transactionDate}`;
@@ -1487,46 +1504,46 @@ async function _pgKiccApprove({ shopTransactionId, authorizationId, shopOrderNo 
     return { ok: true, pgCno: r.data.pgCno, amount: Number(r.data.amount) || 0, approvalNo, payMethodTypeCode: pi.payMethodTypeCode || '', cardNo: ci.cardNo || '', issuerName: ci.issuerName || ci.issuerCode || '', statusCode: r.data.statusCode || '', transactionDate: r.data.transactionDate || '', raw: r.data };
 }
 // 🔁 [정기결제] 빌키 발급 — payMethodTypeCode=81 인증 후 authorizationId로 빌키 발급. 응답 빌키 = paymentInfo.cardInfo.cardNo.
-async function _pgKiccIssueBillKey({ shopTransactionId, authorizationId, shopOrderNo }) {
+async function _pgKiccIssueBillKey({ shopTransactionId, authorizationId, shopOrderNo, acct }) {
     if (_kiccIsSim()) { const _p = String(authorizationId || '').split('~'); const _l4 = /^\d{4}$/.test(_p[3] || '') ? _p[3] : '0000'; return { ok: true, billKey: 'SIMBILL' + Date.now(), issuerName: '신한카드', issuerCode: 'SH', cardMaskNo: '**** **** **** ' + _l4, payMethodTypeCode: '81', raw: { sim: true } }; }
-    if (!KICC_MID) return { ok: false, error: 'KICC 미설정.' };
-    const body = { mallId: KICC_MID, shopTransactionId, authorizationId, shopOrderNo, approvalReqDate: _yyyymmdd() };   // 요청 해시 불요
+    if (!acct && !KICC_MID) return { ok: false, error: 'KICC 미설정.' };
+    const body = { mallId: acct ? acct.mid : KICC_MID, shopTransactionId, authorizationId, shopOrderNo, approvalReqDate: _yyyymmdd() };   // 요청 해시 불요
     const r = await _kiccPost('/api/ep9/trades/approval', body);
-    if (!r.httpOk || !r.data || r.data.resCd !== '0000') return { ok: false, timeout: !!r.timeout, error: (r.data && r.data.resMsg) || r.error || '빌키 발급 실패', raw: r.data };
+    if (!r.httpOk || !r.data || r.data.resCd !== '0000') return { ok: false, timeout: !(r.data && r.data.resCd), error: (r.data && r.data.resMsg) || r.error || '빌키 발급 실패', raw: r.data };
     const ci = (r.data.paymentInfo || {}).cardInfo || {};
     if (!ci.cardNo) return { ok: false, error: '빌키(cardNo) 응답 누락', raw: r.data };
     return { ok: true, billKey: ci.cardNo, issuerName: ci.issuerName || '', issuerCode: ci.issuerCode || '', cardMaskNo: ci.cardMaskNo || '', payMethodTypeCode: (r.data.paymentInfo || {}).payMethodTypeCode || '81', raw: r.data };
 }
 // 🔁 [정기결제] 빌키로 결제승인(배치) — POST /api/trades/approval/batch, 빌키는 payMethodInfo.billKeyMethodInfo.batchKey.
-async function _pgKiccBillingApprove({ shopTransactionId, shopOrderNo, amount, goodsName, billKey, installmentMonth }) {
+async function _pgKiccBillingApprove({ shopTransactionId, shopOrderNo, amount, goodsName, billKey, installmentMonth, acct }) {
     if (_kiccIsSim()) return { ok: true, pgCno: 'SIMBTID' + Date.now(), amount: Number(amount) || 0, approvalNo: 'SIMB' + Math.floor(Math.random() * 1e6), statusCode: 'TS03', raw: { sim: true } };
-    if (!KICC_MID) return { ok: false, error: 'KICC 미설정.' };
+    if (!acct && !KICC_MID) return { ok: false, error: 'KICC 미설정.' };
     if (!billKey) return { ok: false, error: '빌키가 없습니다.' };
     const body = {
-        mallId: KICC_MID, shopTransactionId, shopOrderNo, approvalReqDate: _yyyymmdd(),
+        mallId: acct ? acct.mid : KICC_MID, shopTransactionId, shopOrderNo, approvalReqDate: _yyyymmdd(),
         amount: Number(amount), currency: '00', orderInfo: { goodsName: _kiccSafe(goodsName, 100, '정기결제') },
         payMethodInfo: { billKeyMethodInfo: { batchKey: billKey }, cardMethodInfo: { installmentMonth: Number(installmentMonth) || 0 } }
     };
     const r = await _kiccPost('/api/trades/approval/batch', body);
-    if (!r.httpOk || !r.data || r.data.resCd !== '0000') return { ok: false, timeout: !!r.timeout, error: (r.data && r.data.resMsg) || r.error || '정기결제 승인 실패', raw: r.data };
+    if (!r.httpOk || !r.data || r.data.resCd !== '0000') return { ok: false, timeout: !(r.data && r.data.resCd), error: (r.data && r.data.resMsg) || r.error || '정기결제 승인 실패', raw: r.data };
     const pi = r.data.paymentInfo || {}, ci = pi.cardInfo || {};
     return { ok: true, pgCno: r.data.pgCno, amount: Number(r.data.amount) || 0, approvalNo: ci.approvalNo || pi.approvalNo || '', statusCode: r.data.statusCode || '', transactionDate: r.data.transactionDate || '', raw: r.data };
 }
 // 🏦 ③ 취소/환불(revise) — 원거래 pgCno로 전체취소(reviseTypeCode '40'). ⚠ msgAuthValue(무결성 해시)는 KICC 메시지인증 규격 확인 후 생성 필요.
-async function _pgKiccCancel({ shopTransactionId, pgCno, amount, reason, methodKind }) {
+async function _pgKiccCancel({ shopTransactionId, pgCno, amount, reason, methodKind, acct }) {
     if (_kiccIsSim()) return { ok: true, cancelPgCno: 'SIMC' + Date.now(), cancelAmount: Number(amount) || 0, remainAmount: 0, raw: { sim: true } };
-    if (!KICC_MID) return { ok: false, error: 'KICC 미설정.' };
-    const key = _kiccLicenseKey();
-    if (!key) return { ok: false, error: 'KICC 해시키(KICC_LICENSE_KEY 환경변수) 미설정 — 취소 불가.' };
+    if (!acct && !KICC_MID) return { ok: false, error: 'KICC 미설정.' };
+    const key = acct ? acct.key : _kiccLicenseKey();
+    if (!key) return { ok: false, error: acct ? '가맹점 시크릿 키가 없습니다.' : 'KICC 해시키(KICC_LICENSE_KEY 환경변수) 미설정 — 취소 불가.' };
     // 🔐 취소 무결성 해시: HmacSHA256( pgCno + "|" + shopTransactionId ), hex. (규격서 확인값)
     const msgAuthValue = crypto.createHmac('sha256', key).update(`${pgCno}|${shopTransactionId}`).digest('hex');
     // reviseTypeCode: 40=전체취소 / 32=카드 부분취소 / 33=계좌·휴대폰 부분취소.
     const partial = Number(amount) > 0;
     const reviseTypeCode = partial ? (methodKind === 'bank_or_phone' ? '33' : '32') : '40';
-    const body = { mallId: KICC_MID, shopTransactionId, pgCno, reviseTypeCode, cancelReqDate: _yyyymmdd(), msgAuthValue, reviseMessage: _kiccSafe(reason, 100, '') };
+    const body = { mallId: acct ? acct.mid : KICC_MID, shopTransactionId, pgCno, reviseTypeCode, cancelReqDate: _yyyymmdd(), msgAuthValue, reviseMessage: _kiccSafe(reason, 100, '') };
     if (partial) body.amount = Number(amount);
     const r = await _kiccPost('/api/trades/revise', body);
-    if (!r.httpOk || !r.data || r.data.resCd !== '0000') return { ok: false, error: (r.data && r.data.resMsg) || r.error || '취소 실패', raw: r.data };
+    if (!r.httpOk || !r.data || r.data.resCd !== '0000') return { ok: false, unsure: !(r.data && r.data.resCd), error: (r.data && r.data.resMsg) || r.error || '취소 실패', raw: r.data };
     return { ok: true, cancelPgCno: r.data.cancelPgCno, cancelAmount: Number(r.data.cancelAmount) || 0, remainAmount: Number(r.data.remainAmount) || 0, raw: r.data };
 }
 // 💳 카드 결제 성공 → 주문 결제완료(에스크로) 확정. /api/order/pay 카드분기와 동일 효과(멱등). cb(err, {ok|already})
@@ -1538,18 +1555,18 @@ function _pgFinalizeOrderPaid(orderId, info, cb) {
         const amount = ord.amount || 0; const admin = _adminAccount(); const date = new Date().toLocaleString('ko-KR');
         db.get(`SELECT name FROM products WHERE id=?`, [ord.productId], (e3, pr) => {
             const pName = (pr && pr.name) || ord.productId;
-            db.serialize(() => {
+            _tx(() => {
                 db.run('BEGIN IMMEDIATE');
-                db.run(`UPDATE product_orders SET status='approved', pay_method='card', pg_approval=?, pg_tid=? WHERE id=? AND status IN ('awaiting_payment','pending')`,
-                    [info.approvalNo || null, info.pgCno || null, orderId], function (fe) {
+                db.run(`UPDATE product_orders SET status='approved', pay_method='card', pg_approval=?, pg_tid=?, own_mid=? WHERE id=? AND status IN ('awaiting_payment','pending')`,
+                    [info.approvalNo || null, info.pgCno || null, info.own_mid || null, orderId], function (fe) {
                         if (fe) { db.run('ROLLBACK'); return cb && cb(fe); }
                         if (this.changes === 0) { db.run('ROLLBACK'); return cb && cb(null, { already: true }); }
-                        db.run(`INSERT INTO transactions (buyer, seller, productId, productName, amount, purchaseType, rawDate, date, pay_method, pg_approval, pg_tid) VALUES (?,?,?,?,?,'original',?,?,'card',?,?)`,
-                            [ord.buyer, ord.seller, ord.productId, pName, amount, new Date().toISOString(), date, info.approvalNo || null, info.pgCno || null], function (ie) {
+                        db.run(`INSERT INTO transactions (buyer, seller, productId, productName, amount, purchaseType, rawDate, date, pay_method, pg_approval, pg_tid, own_mid, pg_moid) VALUES (?,?,?,?,?,'original',?,?,'card',?,?,?,?)`,
+                            [ord.buyer, ord.seller, ord.productId, pName, amount, new Date().toISOString(), date, info.approvalNo || null, info.pgCno || null, info.own_mid || null, info.moid || null], function (ie) {
                                 if (ie) { db.run('ROLLBACK'); return cb && cb(ie); }
                                 const txId = this.lastID;
-                                db.run(`UPDATE product_orders SET txId=?, escrow_held=? WHERE id=?`, [txId, amount, orderId]);
-                                db.run(`UPDATE users SET balance = balance + ? WHERE name = ?`, [amount, admin]);   // 카드 자금 → Admin 보관(에스크로)
+                                db.run(`UPDATE product_orders SET txId=?, escrow_held=? WHERE id=?`, [txId, info.own_mid ? 0 : amount, orderId]);
+                                if (!info.own_mid) db.run(`UPDATE users SET balance = balance + ? WHERE name = ?`, [amount, admin]);   // 카드 자금 → Admin 보관(에스크로)
                                 db.run('COMMIT', () => { try { _notifyOrderStatus(ord.buyer, ord.seller, orderId, 'approved', `💳 [카드 결제 완료] ${amount.toLocaleString()}원 결제가 완료되었습니다. 판매자가 상품을 준비합니다.`); } catch (_) {} cb && cb(null, { ok: true, txId }); });
                             });
                     });
@@ -1570,18 +1587,24 @@ app.post('/api/pg/prepare', (req, res) => {
     const payMethodTypeCode = (String(req.body.payMethodTypeCode || '').trim() === '81') ? '81' : '00';
     const deviceType = (String(req.body.deviceType || 'pc') === 'mobile') ? 'mobile' : 'pc';
     // orderId가 있으면 주문의 실제 금액/판매자/상태를 서버가 강제. 없으면 body.amount(정기결제 인증 등).
-    const proceed = (amount, seller, goodsName) => {
+    const proceed = async (amount, seller, goodsName, test) => { try {
+        let acct = test || null; if (!acct && payMethodTypeCode !== '81') { if (KICC_OWN && !seller) return res.status(409).json({ error: '화면을 새로고침한 뒤 다시 결제해 주세요.' }); const w = await _ownAcct(seller); if (w.error) return res.status(409).json({ error: w.error }); acct = w.a; }
         if (!(amount > 0) && payMethodTypeCode !== '81') return res.status(400).json({ error: '금액을 확인하세요.' });
         const now = new Date().toISOString(); const moid = _pgMoid(orderId);
-        db.run(`INSERT INTO pg_payments (provider, mode, moid, orderId, buyer, seller, amount, status, pay_method, created_at, updated_at) VALUES ('kicc', ?, ?, ?, ?, ?, ?, 'requested', 'card', ?, ?)`,
-            [KICC_MODE, moid, orderId, me, seller || null, amount || 0, now, now], async function (ie) {
+        db.run(`INSERT INTO pg_payments (provider, mode, moid, orderId, buyer, seller, amount, status, pay_method, created_at, updated_at, own_mid, purpose) VALUES ('kicc', ?, ?, ?, ?, ?, ?, 'requested', 'card', ?, ?, ?, ?)`,
+            [KICC_MODE, moid, orderId, me, seller || null, amount || 0, now, now, acct ? acct.mid : null, test ? 'test' : null], async function (ie) {
                 if (ie) return res.status(500).json({ error: ie.message });
-                const r = await _pgKiccRegister({ shopOrderNo: moid, amount: amount || 0, returnUrl: PG_PUBLIC_BASE + '/api/pg/kicc/return', goodsName, deviceType, payMethodTypeCode });
-                if (!r.ok) { db.run(`UPDATE pg_payments SET status='error', fail_reason=?, updated_at=? WHERE moid=?`, [String(r.error).slice(0, 200), new Date().toISOString(), moid]); return res.status(502).json({ error: r.error, moid }); }
+                const r = await _pgKiccRegister({ shopOrderNo: moid, amount: amount || 0, returnUrl: PG_PUBLIC_BASE + '/api/pg/kicc/return', goodsName, deviceType, payMethodTypeCode, acct });
+                if (!r.ok) { if (test) _ownTestFail({ purpose:'test', own_mid:acct.mid }, r.error); db.run(`UPDATE pg_payments SET status='error', fail_reason=?, updated_at=? WHERE moid=?`, [String(r.error).slice(0, 200), new Date().toISOString(), moid]); return res.status(502).json({ error: r.error, moid }); }
                 db.run(`UPDATE pg_payments SET raw=?, updated_at=? WHERE moid=?`, [JSON.stringify(r.raw || {}).slice(0, 4000), new Date().toISOString(), moid]);
                 res.json({ ok: true, moid, authPageUrl: r.authPageUrl, payMethodTypeCode, displayMode: _kiccDisplayModeEffective() });
             });
+        } catch (e) { console.error('결제 준비 오류:', e.message); if (!res.headersSent) res.status(500).json({ error: '결제를 준비하지 못했습니다. 잠시 뒤 다시 시도해 주세요.' }); }
     };
+    if (req.body.testUser) {   // 관리자 시험 결제: 승인 확인 뒤 바로 전액 취소
+        if (!requireAdmin(req, res)) return; const name = String(req.body.testUser);
+        return _dbAll(`SELECT IFNULL(mid,'') mid FROM users WHERE name=?`, [name]).then(async ([u]) => { const a = u && _hasMid(u.mid) ? await _ownByMid(u.mid) : null; if (!a || a.user !== name || (!a.key && !_kiccIsSim())) return res.status(400).json({ error: '시크릿 키를 먼저 넣어 주세요.' }); return proceed(1000, name, 'KICC 연결 시험', a); }).catch(e => { if (!res.headersSent) res.status(500).json({ error: e.message }); });
+    }
     if (orderId) {
         db.get(`SELECT o.*, p.name AS pName FROM product_orders o LEFT JOIN products p ON p.id=o.productId WHERE o.id=?`, [orderId], (e, ord) => {
             if (e || !ord) return res.status(404).json({ error: '주문을 찾을 수 없습니다.' });
@@ -1593,7 +1616,7 @@ app.post('/api/pg/prepare', (req, res) => {
             });
         });
     } else {
-        proceed(Math.floor(Number(req.body.amount) || 0), null, (req.body.goodsName || (payMethodTypeCode === '81' ? '정기결제 등록' : '결제')));
+        proceed(Math.floor(Number(req.body.amount) || 0), payMethodTypeCode === '81' ? null : (String(req.body.seller || '') || null), (req.body.goodsName || (payMethodTypeCode === '81' ? '정기결제 등록' : '결제')));
     }
 });
 //  ② approve: returnUrl에서 받은 authorizationId로 서버 승인(멱등). 성공 시 금액검증 후 주문 결제완료(에스크로) 확정.
@@ -1607,11 +1630,16 @@ app.post('/api/pg/approve', (req, res) => {
         if (e || !pay) return res.status(404).json({ error: '결제 세션을 찾을 수 없습니다.' });
         if (pay.buyer !== me) return res.status(403).json({ error: '본인 결제만 승인할 수 있습니다.' });
         if (pay.status === 'approved') return res.json({ ok: true, already: true, approvalNo: pay.approvalNo, tid: pay.tid });   // 멱등
-        const out = await _pgKiccApprove({ shopTransactionId: moid, authorizationId, shopOrderNo: moid });
+        if (pay.status === 'captured') return res.json({ ok: true, already: true, approvalNo: pay.approvalNo, tid: pay.tid });
+        if (pay.status !== 'requested') return res.status(409).json({ error: '이미 끝난 결제입니다. 처음부터 다시 결제해 주세요.' });
+        let acct = null; try { acct = await _payAcct(pay); if (pay.orderId) { const [o] = await _dbAll(`SELECT status FROM product_orders WHERE id=?`, [pay.orderId]); if (!o || !['awaiting_payment', 'pending'].includes(o.status)) return res.status(409).json({ error: '이미 결제됐거나 취소된 주문입니다. 카드는 승인하지 않았습니다.' }); } }
+        catch (e) { return res.status(500).json({ error: e.message }); }
+        const out = await _pgKiccApprove({ shopTransactionId: moid, authorizationId, shopOrderNo: moid, acct });
+        if (!out.ok) _ownTestFail(pay, out.error);
         if (!out.ok) {
             // ⏱ 승인 타임아웃/네트워크 단절 = 모호 상태 → 망취소(거래조회 후 승인됐으면 즉시 취소)로 중복과금 방지.
             if (out.timeout) {
-                _pgKiccNetCancel({ shopTransactionId: moid, transactionDate: _yyyymmdd(), reason: '승인 응답 타임아웃 망취소' }).then((nc) => {
+                _pgKiccNetCancel({ shopTransactionId: moid, transactionDate: _yyyymmdd(), reason: '승인 응답 타임아웃 망취소', acct }).then((nc) => {
                     const st = (nc && nc.ok) ? 'canceled' : 'ambiguous';   // ambiguous = 수기 확인 필요
                     db.run(`UPDATE pg_payments SET status=?, fail_reason=?, updated_at=? WHERE moid=?`, [st, '승인 타임아웃' + (nc && nc.needManual ? '·망취소 실패(수기확인)' : '·망취소'), new Date().toISOString(), moid]);
                 }).catch(() => {});
@@ -1621,23 +1649,25 @@ app.post('/api/pg/approve', (req, res) => {
         }
         // 🔒 금액 재검증 — 승인금액이 주문/요청 금액과 다르면 즉시 취소하고 거부.
         if (pay.amount > 0 && Number(out.amount) !== Number(pay.amount)) {
-            try { await _pgKiccCancel({ shopTransactionId: moid + 'X', pgCno: out.pgCno, amount: out.amount, reason: '금액불일치 자동취소' }); } catch (_) {}
+            try { await _pgKiccCancel({ shopTransactionId: moid + 'X', pgCno: out.pgCno, amount: 0, reason: '금액불일치 자동취소', acct }); } catch (_) {}
             db.run(`UPDATE pg_payments SET status='error', fail_reason='금액불일치', updated_at=? WHERE moid=?`, [new Date().toISOString(), moid]);
             return res.status(409).json({ error: '결제 금액이 일치하지 않아 취소되었습니다.' });
         }
         // 💳 허용 카드사 검증 — 미허용 카드면 즉시 취소하고 거부(신한 전용 등).
-        if (!_cardIssuerAllowed(out.issuerName)) {
-            try { await _pgKiccCancel({ shopTransactionId: moid + 'C', pgCno: out.pgCno, amount: out.amount, reason: '미허용 카드사 자동취소' }); } catch (_) {}
+        if (pay.purpose !== 'test' && !_cardIssuerAllowed(out.issuerName)) {
+            try { await _pgKiccCancel({ shopTransactionId: moid + 'C', pgCno: out.pgCno, amount: 0, reason: '미허용 카드사 자동취소', acct }); } catch (_) {}
             db.run(`UPDATE pg_payments SET status='error', fail_reason='미허용 카드사', updated_at=? WHERE moid=?`, [new Date().toISOString(), moid]);
             return res.status(400).json({ error: '현재 ' + (_allowedIssuersLabel() || '지정 카드') + '만 결제할 수 있습니다. (' + (out.issuerName || '해당 카드') + ' 불가)' });
         }
         const now = new Date().toISOString();
         db.run(`UPDATE pg_payments SET status='approved', tid=?, approvalNo=?, pay_method=?, approved_at=?, updated_at=?, raw=? WHERE moid=?`,
             [out.pgCno || null, out.approvalNo || null, out.payMethodTypeCode || 'card', now, now, JSON.stringify(out.raw || {}).slice(0, 4000), moid], () => {
-                // 주문 결제완료(에스크로) 확정 — orderId가 있을 때만.
+                if (pay.purpose === 'test') return _ownTestDone(pay, out).then(x => x.ok ? res.json(x) : res.status(502).json({ error: x.error })).catch(e => res.status(500).json({ error: e.message }));
+                // 주문 결제완료 확정 — orderId가 있을 때만. 주문에 반영하지 못했거나 이미 다른 카드로 결제된 주문이면 이 결제를 취소한다.
                 if (pay.orderId) {
-                    _pgFinalizeOrderPaid(pay.orderId, { pgCno: out.pgCno, approvalNo: out.approvalNo }, (fe, fr) => {
-                        if (fe) return res.json({ ok: true, warn: '승인됐으나 주문반영 실패: ' + fe.message, approvalNo: out.approvalNo, tid: out.pgCno });
+                    _pgFinalizeOrderPaid(pay.orderId, { pgCno: out.pgCno, approvalNo: out.approvalNo, own_mid: pay.own_mid, moid }, async (fe, fr) => {
+                        try { let bad = !!fe; if (!bad && fr && fr.already) { const [o] = await _dbAll(`SELECT pg_tid FROM product_orders WHERE id=?`, [pay.orderId]); bad = !o || o.pg_tid !== out.pgCno; }
+                            if (bad) { const c = await _payCancel(moid, 'dup', pay.amount, '주문 반영 실패 자동취소'); return res.status(409).json({ error: c.ok ? '이미 처리된 주문이라 이번 결제는 취소했습니다.' : '주문에 반영하지 못했고 카드 취소도 확인하지 못했습니다. 관리자에게 문의해 주세요.' }); } } catch (e) { return res.status(500).json({ error: '결제 결과를 저장하지 못했습니다. 관리자에게 문의해 주세요.' }); }
                         res.json({ ok: true, approvalNo: out.approvalNo, tid: out.pgCno, order: (fr && fr.ok) ? 'paid' : (fr && fr.already) ? 'already' : 'ok' });
                     });
                 } else {
@@ -1683,24 +1713,25 @@ app.post('/api/pg/kicc/webhook', (req, res) => {
     const isDeposit = (statusCode === 'ES04' || notiType === '30');   // 가상계좌 입금완료 → 결제확정
     const finish = () => res.json({ resCd: '0000', resMsg: '정상' });   // 규격 정상응답 — 재전송(3분·최대10회) 방지
     if (!moid) return finish();
-    db.get(`SELECT * FROM pg_payments WHERE moid=?`, [moid], (e, pay) => {
+    db.get(`SELECT * FROM pg_payments WHERE moid=?`, [moid], async (e, pay) => {
         if (e || !pay) return finish();
+        let look = null; if ((isCancel || isDeposit) && !_kiccIsSim()) { try { look = await _payLook(pay); } catch (_) {} }   // 이 주소는 누구나 부를 수 있다
         const nowISO = new Date().toISOString();
         if (isCancel) {
-            if (pay.status !== 'canceled') db.run(`UPDATE pg_payments SET status='canceled', canceled_at=?, updated_at=? WHERE moid=?`, [nowISO, nowISO, moid]);
+            if (pay.status !== 'canceled' && !/"st":"wait"/.test(pay.cancels || '') && (_kiccIsSim() || _payGone(look))) db.run(`UPDATE pg_payments SET status='canceled', canceled_at=?, updated_at=? WHERE moid=?`, [nowISO, nowISO, moid]);
             return finish();
         }
         if (isDeposit) {
             // 가상계좌 입금완료 = 비동기 결제확정. 멱등: 이미 approved면 스킵, 아니면 확정 + 주문 에스크로 반영.
-            if (pay.status !== 'approved') {
+            if (['requested','error'].includes(pay.status) && (_kiccIsSim() || (look && look.ok && look.found && look.status.toUpperCase() === 'ES04' && look.amount === Number(pay.amount)))) {
                 db.run(`UPDATE pg_payments SET status='approved', tid=COALESCE(tid,?), approved_at=?, updated_at=? WHERE moid=?`, [pgCno || null, nowISO, nowISO, moid], () => {
-                    if (pay.orderId) _pgFinalizeOrderPaid(pay.orderId, { pgCno: pgCno || pay.tid, approvalNo: pay.approvalNo }, () => {});
+                    if (pay.orderId) _pgFinalizeOrderPaid(pay.orderId, { pgCno: pgCno || pay.tid, approvalNo: pay.approvalNo, own_mid: pay.own_mid, moid }, () => {});
                 });
             }
             return finish();
         }
         // 그 외(매입요청 TS03 등): pgCno만 보정 기록(카드 주문 확정은 동기 approve 경로에서만 → 이중처리 방지).
-        if (pay.status !== 'approved') db.run(`UPDATE pg_payments SET tid=COALESCE(tid,?), updated_at=? WHERE moid=?`, [pgCno || null, nowISO, moid]);
+        if (trusted && pay.status !== 'approved') db.run(`UPDATE pg_payments SET tid=COALESCE(tid,?), updated_at=? WHERE moid=?`, [pgCno || null, nowISO, moid]);
         finish();
     });
 });
@@ -1711,21 +1742,25 @@ function _billingCharge(opts, cb) {
         if (e || !bk) return cb && cb(new Error('유효한 빌링키를 찾을 수 없습니다.'));
         const amount = Math.floor(Number(opts.amount) || 0);
         if (!(amount > 0)) return cb && cb(new Error('청구 금액을 확인하세요.'));
+        _ownAcct(opts.seller).then(w => {
+        if (w.error || w.a) return cb && cb(new Error(w.error || '이 상점은 저장한 카드로 결제할 수 없습니다. [새 카드로 결제]를 골라 주세요.'));
         const moid = _pgMoid(opts.orderId || null); const now = new Date().toISOString();
         db.run(`INSERT INTO pg_payments (provider, mode, moid, orderId, buyer, seller, amount, status, pay_method, created_at, updated_at) VALUES ('kicc', ?, ?, ?, ?, ?, ?, 'requested', 'billing', ?, ?)`,
             [KICC_MODE, moid, opts.orderId || null, bk.owner, opts.seller || null, amount, now, now], async function (ie) {
                 if (ie) return cb && cb(ie);
                 const out = await _pgKiccBillingApprove({ shopTransactionId: moid, shopOrderNo: moid, amount, goodsName: opts.goodsName, billKey: bk.billKey, installmentMonth: 0 });
+                if (!out.ok && out.timeout) { const nc = await _pgKiccNetCancel({ shopTransactionId: moid, transactionDate: _yyyymmdd(), reason: '자동결제 응답 없음 망취소' }); db.run(`UPDATE pg_payments SET status=?, fail_reason='응답 없음', updated_at=? WHERE moid=?`, [nc.ok ? 'canceled' : 'ambiguous', new Date().toISOString(), moid]); return cb && cb(new Error('결제 결과를 확인하지 못했습니다. 잠시 뒤 결제내역을 확인해 주세요.')); }
                 if (!out.ok) { db.run(`UPDATE pg_payments SET status='error', fail_reason=?, updated_at=? WHERE moid=?`, [String(out.error).slice(0, 200), new Date().toISOString(), moid]); return cb && cb(new Error(out.error)); }
                 const n2 = new Date().toISOString();
                 db.run(`UPDATE pg_payments SET status='approved', tid=?, approvalNo=?, approved_at=?, updated_at=?, raw=? WHERE moid=?`, [out.pgCno || null, out.approvalNo || null, n2, n2, JSON.stringify(out.raw || {}).slice(0, 4000), moid]);
-                if (opts.orderId) { _pgFinalizeOrderPaid(opts.orderId, { pgCno: out.pgCno, approvalNo: out.approvalNo }, () => cb && cb(null, { amount: out.amount, approvalNo: out.approvalNo, tid: out.pgCno, moid })); }
+                if (opts.orderId) { _pgFinalizeOrderPaid(opts.orderId, { pgCno: out.pgCno, approvalNo: out.approvalNo, moid }, () => cb && cb(null, { amount: out.amount, approvalNo: out.approvalNo, tid: out.pgCno, moid })); }
                 else {
                     const dateStr = new Date().toLocaleString('ko-KR');
                     db.run(`INSERT INTO transactions (buyer, seller, productName, amount, purchaseType, rawDate, date, pay_method, pg_approval, pg_tid) VALUES (?,?,?,?,?,?,?, 'card', ?, ?)`,
                         [bk.owner, opts.seller || 'Alpha K(Root)', opts.goodsName || '정기결제', amount, (opts.subscriptionId ? 'subscription' : 'billing'), now, dateStr, out.approvalNo || null, out.pgCno || null], () => cb && cb(null, { amount: out.amount, approvalNo: out.approvalNo, tid: out.pgCno, moid }));
                 }
             });
+        }).catch(e => cb && cb(e));
     });
 }
 // 📅 다음 청구일 계산(앵커=이전 청구예정일 기준, 드리프트 방지). 월말 안전은 JS 롤오버에 위임.
@@ -2013,10 +2048,11 @@ app.post('/api/pg/quickpay', (req, res) => {
             if (!['awaiting_payment', 'pending'].includes(ord.status)) return res.status(409).json({ error: '결제 가능 상태가 아닙니다.' });
             db.get(`SELECT id FROM billing_keys WHERE id=? AND owner=? AND status='active'`, [billingId, me], (be, bk) => {
                 if (be || !bk) return res.status(404).json({ error: '유효한 결제 카드가 없습니다.' });
+                _requireSellerMid(ord.seller, (blocked) => { if (blocked) return res.status(409).json({ error: blocked });
                 _billingCharge({ billingId, amount: ord.amount, orderId, goodsName: ord.pName || '주문결제', seller: ord.seller }, (ce, out) => {
                     if (ce) return res.status(502).json({ error: ce.message });
                     res.json({ ok: true, amount: (out && out.amount) || ord.amount, approvalNo: out && out.approvalNo, tid: out && out.tid });
-                });
+                }); });
             });
         });
     };
@@ -2097,9 +2133,11 @@ app.post('/api/admin/pg/config', (req, res) => {
     }));
 });
 // 🔎 [공개] 로그인 사용자용 결제 가용성 플래그 — 비밀값 없음. 정기결제/구독 UI 노출 판단용.
-app.get('/api/pg/public-config', (req, res) => {
+app.get('/api/pg/public-config', async (req, res) => {
     const me = requireUser(req, res); if (!me) return;
-    res.json({ provider: PG_PROVIDER, billingEnabled: PG_PROVIDER === 'kicc', sim: _kiccIsSim(), allowedIssuers: ALLOWED_CARD_ISSUERS, allowedLabel: _allowedIssuersLabel(), displayMode: _kiccDisplayModeEffective() });
+    const oid = Number(req.query.orderId) || 0; let direct = false;   // 이 주문이 가맹점 MID로 나가는지(저장 카드를 숨긴다)
+    if (oid && KICC_OWN) { try { const [o] = await _dbAll(`SELECT seller FROM product_orders WHERE id=? AND buyer=?`, [oid, me]); const w = o ? await _ownAcct(o.seller) : {}; direct = !!(w.a || w.error); } catch (_) {} }
+    res.json({ own: KICC_OWN && PG_PROVIDER === 'kicc', direct, provider: PG_PROVIDER, billingEnabled: PG_PROVIDER === 'kicc', sim: _kiccIsSim(), allowedIssuers: ALLOWED_CARD_ISSUERS, allowedLabel: _allowedIssuersLabel(), displayMode: _kiccDisplayModeEffective() });
 });
 // 💸 [관리자] 정산 자동지급 설정 — auto_payout_enabled(ON/OFF, 기본 OFF) + bank_provider(mock|openbanking|firmbanking).
 app.get('/api/admin/payout/config', (req, res) => {
@@ -2807,7 +2845,7 @@ function _merchantView(u, a){
 app.get('/api/merchant/app', (req, res) => {
     const me = requireUser(req, res); if (!me) return; const who = String(req.query.user || me);
     if (who !== me && !isAdminName(me)) return res.status(403).json({ error: '본인 신청만 볼 수 있습니다.' });
-    res.set('Cache-Control', 'no-store'); _merchantRow(who, (e, u, a) => e ? res.status(404).json({ error: e.message }) : res.json(_merchantView(u, a)));
+    res.set('Cache-Control', 'no-store'); _merchantRow(who, (e, u, a) => e ? res.status(404).json({ error: e.message }) : _ownAcct(who).catch(() => ({})).then(w => res.json({ ..._merchantView(u, a), pay_wait:!!w.error })));
 });
 app.post('/api/merchant/app', (req, res) => {
     const me = requireUser(req, res); if (!me) return; const submit = !!(req.body && req.body.submit);
@@ -3166,8 +3204,9 @@ const _kiccBoardRows = () => _dbAll(`SELECT m.user, m.status, m.data, m.note, m.
 app.get('/api/admin/kicc-board', async (req, res) => {
     if (!requireAdmin(req, res)) return; res.set('Cache-Control', 'no-store');
     try { const rows = await _kiccBoardRows(), cnt = async (q) => new Map((await _dbAll(q).catch(() => [])).map(r => [r.n, r.c])), app_ = await cnt(`SELECT userName n, COUNT(*) c FROM fcm_tokens GROUP BY userName`), web = await cnt(`SELECT userName n, COUNT(*) c FROM push_subs WHERE IFNULL(isApp,0)=0 GROUP BY userName`), [last] = await _dbAll(`SELECT value FROM settings WHERE key='kicc_reply_last'`), [dr] = await _dbAll(`SELECT COUNT(*) c FROM merchant_apps m JOIN users u ON u.name=m.user WHERE m.status='draft' AND IFNULL(u.mid,'') IN ('','LEGACY')`);
-        res.json({ today:_yyyymmdd(), draft:dr ? dr.c : 0, last:last ? _parseJson(last.value, null) : null, guides:{ personal:fs.existsSync(_guidePath('personal')), corp:fs.existsSync(_guidePath('corp')) },
-            rows:rows.map(a => { const d = _parseJson(a.data, {}), s = _kiccState(a, a.mid), k = s.k; return { user:a.user, company:d.company || a.user, kind:d.kind, biz_no:_bizFmt(d.biz_no), phone:_telFmt(d.agent_phone || d.ceo_phone), stage:s.stage, status:a.status, submitted_at:a.submitted_at, filed_at:a.filed_at, updated_at:a.updated_at, sent:s.sent, due:s.due, left:s.left, sms:k.sms || '', resms:k.resms || '', contract:k.contract || '', review:k.review || '', review_at:k.review_at || '', issued:!!k.issued, note:k.note || '', memo:k.memo || '', said_done:k.said_done || '', ask_resend:k.ask_resend || '', nudges:(k.nudges || []).slice(-5), returned:a.status === 'returned' ? a.note : '', mid:_hasMid(a.mid) ? a.mid : '', mid_at:a.mid_issued_at, reach:app_.has(a.user) || web.has(a.user) || APP_ONLINE.get(a.user) > 0 }; }) });
+        const own = KICC_OWN && PG_PROVIDER === 'kicc', okm = own ? new Set((await _dbAll(`SELECT mid, user FROM merchant_pay WHERE ok_mode=?`, [KICC_MODE])).map(x => x.mid + '|' + x.user)) : null;
+        res.json({ own, today:_yyyymmdd(), draft:dr ? dr.c : 0, last:last ? _parseJson(last.value, null) : null, guides:{ personal:fs.existsSync(_guidePath('personal')), corp:fs.existsSync(_guidePath('corp')) },
+            rows:rows.map(a => { const d = _parseJson(a.data, {}), s = _kiccState(a, a.mid), k = s.k; return { user:a.user, company:d.company || a.user, kind:d.kind, biz_no:_bizFmt(d.biz_no), phone:_telFmt(d.agent_phone || d.ceo_phone), stage:s.stage, status:a.status, submitted_at:a.submitted_at, filed_at:a.filed_at, updated_at:a.updated_at, sent:s.sent, due:s.due, left:s.left, sms:k.sms || '', resms:k.resms || '', contract:k.contract || '', review:k.review || '', review_at:k.review_at || '', issued:!!k.issued, note:k.note || '', memo:k.memo || '', said_done:k.said_done || '', ask_resend:k.ask_resend || '', nudges:(k.nudges || []).slice(-5), returned:a.status === 'returned' ? a.note : '', mid:_hasMid(a.mid) ? a.mid : '', pay_wait:!!okm && _hasMid(a.mid) && !okm.has(a.mid + '|' + a.user), mid_at:a.mid_issued_at, reach:app_.has(a.user) || web.has(a.user) || APP_ONLINE.get(a.user) > 0 }; }) });
     } catch (e) { res.status(500).json({ error:e.message }); }
 });
 app.post('/api/admin/kicc-progress', async (req, res) => {
@@ -3265,13 +3304,111 @@ app.post('/api/admin/kicc-reply-apply', async (req, res) => {
         await _dbRun(`INSERT INTO settings (key,value) VALUES ('kicc_reply_last',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, [JSON.stringify({ at:new Date().toISOString(), by:me, file:p.file, found:p.found, applied:done.length })]); console.log('📥 KICC 회신 반영', me, done.length + '곳, MID ' + opened.length); res.json({ success:true, done, opened, fail });
     } catch (e) { res.status(500).json({ error:e.message, done, opened, fail }); }
 });
+// 💳 ===== [가맹점 MID 결제] 가맹점마다 KICC가 준 MID로 승인·취소·조회한다. 대금은 KICC가 가맹점에 바로 입금하므로 Admin 보관(에스크로)·정산 대상이 아니다 =====
+//  스위치(settings.kicc_own)가 꺼져 있으면 모든 결제가 예전처럼 공용 MID로 나간다. 시험 결제를 통과한 MID만 열린다(시험 환경을 바꾸면 다시 시험).
+async function _ownByMid(mid){
+    const [a] = await _dbAll(`SELECT * FROM merchant_pay WHERE mid=?`, [mid]); if (!a) return null;
+    return { user:a.user, mid:a.mid, ok_mode:a.ok_mode || '', src:a.src || '', key: a.src === 'common' ? _kiccLicenseKey() : (a.key_enc ? _openText(a.key_enc, 'mid:' + a.mid) : '') };
+}
+async function _ownAcct(seller){
+    if (!KICC_OWN || PG_PROVIDER !== 'kicc' || !seller) return { a:null };
+    const [u] = await _dbAll(`SELECT IFNULL(mid,'') mid FROM users WHERE name=?`, [seller]); if (!u || !_hasMid(u.mid)) return { a:null };   // MID가 없는 기존 상점은 공용 MID
+    const a = await _ownByMid(u.mid); if (!a || a.user !== seller || a.ok_mode !== KICC_MODE) return { error:'판매자의 카드결제 준비가 아직 끝나지 않았습니다. 판매자에게 문의해 주세요.' };
+    return { a };
+}
+async function _payAcct(p){ if (!p.own_mid) return null; const a = await _ownByMid(p.own_mid); if (!a) throw new Error('이 결제에 쓴 MID 정보가 없습니다.'); return a; }
+const _payYmd = (iso) => new Date(new Date(iso || Date.now()).getTime() + 9 * 3600e3).toISOString().slice(0, 10).replace(/-/g, '');
+const _payGone = (q) => !!(q && q.ok && q.found && /^(TS02|RF02)$/i.test(q.status || ''));
+async function _payLook(p){ return _pgKiccInquiry({ shopTransactionId:p.moid, transactionDate:_payYmd(p.approved_at || p.created_at), acct:await _payAcct(p) }); }
+async function _cancelMark(moid, ref, st, no){
+    for (let i = 0; i < 6; i++) { const [p] = await _dbAll(`SELECT amount, status, cancels FROM pg_payments WHERE moid=?`, [moid]); if (!p) return; let L = _parseJson(p.cancels, []); const m = L.find(x => x.ref === ref); if (!m) return;
+        if (st) { m.st = st; m.no = no || m.no || ''; m.at = new Date().toISOString(); } else L = L.filter(x => x !== m);
+        const all = L.filter(x => x.st === 'done').reduce((s, x) => s + x.amount, 0) >= p.amount, now = new Date().toISOString();
+        const r = await _txRun(`UPDATE pg_payments SET cancels=?, updated_at=?` + (all ? `, status='canceled', canceled_at='${now}'` : '') + ` WHERE moid=? AND IFNULL(cancels,'')=?`, [JSON.stringify(L), now, moid, p.cancels || '']); if (r.changes) return; }
+    throw new Error('취소 기록을 저장하지 못했습니다.');
+}
+// 카드 취소: ref(주문·거래)마다 한 번만. 응답을 못 받으면 '확인 필요'로 남기고, 취소됐다고 하지 않는다
+async function _payCancel(moid, ref, amount, reason){
+    for (let i = 0; i < 5; i++) {
+        const [p] = await _dbAll(`SELECT * FROM pg_payments WHERE moid=?`, [moid]); if (!p) return { error:'결제 기록을 찾지 못했습니다.' }; const L = _parseJson(p.cancels, []), mine = L.find(x => x.ref === ref), rest = L.filter(x => x !== mine), amt = Math.floor(Number(amount) || 0);
+        if (p.status === 'canceled' || (mine && mine.st === 'done')) return { ok:true, already:true };
+        if (!['approved','captured'].includes(p.status) || !p.tid) return { error:'취소할 수 있는 결제가 아닙니다. 관리자에게 문의해 주세요.' };
+        if (!(amt > 0) || rest.reduce((s, x) => s + x.amount, 0) + amt > p.amount) return { error:'취소할 금액이 남은 결제 금액보다 큽니다.' };
+        const full = !rest.length && amt === p.amount, sim = p.mode === 'sim'; if (!sim && p.mode !== KICC_MODE) return { error:'결제한 환경과 지금 결제 환경이 달라 취소할 수 없습니다. 관리자에게 문의해 주세요.' };
+        if (mine) { if (Date.now() - new Date(mine.at) < 45000) return { error:'이미 취소를 처리하고 있습니다. 잠시 뒤 다시 확인해 주세요.', wait:true };
+            const q = full ? await _payLook(p) : null; if (full && _payGone(q)) { await _cancelMark(moid, ref, 'done'); return { ok:true, already:true }; } if (!full || !q.ok || !q.found) return { error:'앞서 보낸 취소가 됐는지 KICC에서 확인해야 합니다. 관리자에게 문의해 주세요.', wait:true }; }
+        const next = rest.concat({ ref, amount:amt, at:new Date().toISOString(), st:'wait' }), r = await _txRun(`UPDATE pg_payments SET cancels=?, updated_at=? WHERE moid=? AND IFNULL(cancels,'')=? AND status IN ('approved','captured')`, [JSON.stringify(next), new Date().toISOString(), moid, p.cancels || '']); if (!r.changes) continue;
+        let c; if (sim) c = { ok:true, cancelPgCno:'SIMC' + Date.now() }; else { let a; try { a = await _payAcct(p); } catch (e) { await _cancelMark(moid, ref, ''); return { error:e.message }; } c = await _pgKiccCancel({ shopTransactionId:moid + 'R' + Date.now().toString(36), pgCno:p.tid, amount:full ? 0 : amt, reason, acct:a }); }
+        if (c.ok) { await _cancelMark(moid, ref, 'done', c.cancelPgCno); return { ok:true }; }
+        if (c.unsure) { console.error('[KICC 취소 응답 없음]', moid, c.error); return { error:'KICC에서 취소 결과를 받지 못했습니다. 관리자가 확인한 뒤 다시 시도해 주세요.', wait:true }; }
+        await _cancelMark(moid, ref, ''); return { error:'카드 취소가 거절됐습니다: ' + c.error };
+    }
+    return { error:'다른 취소를 처리하고 있습니다. 잠시 뒤 다시 시도해 주세요.', wait:true };
+}
+async function _adminHas(amt){ const [a] = await _dbAll(`SELECT balance FROM users WHERE name=?`, [_adminAccount()]); return !!a && Number(a.balance) >= amt; }
+// 주문 환불 전에 카드부터 취소한다. KICC로 낸 결제가 아니면(모의 결제) 그대로 지나간다
+async function _refundOrderCard(ord, hold){
+    if (ord.pay_method !== 'card' || !ord.pg_tid) return { ok:true }; const [p] = await _dbAll(`SELECT moid FROM pg_payments WHERE tid=? AND IFNULL(purpose,'')=''`, [ord.pg_tid]); if (!p) return { error:'결제 기록을 찾지 못해 환불할 수 없습니다. 관리자에게 문의해 주세요.' };
+    if (hold > 0 && !await _adminHas(hold)) return { error:'Admin 보관 잔액이 부족하여 환불할 수 없습니다.' }; return _payCancel(p.moid, 'order' + ord.id, ord.amount, '주문 환불');
+}
+async function _refundTxCard(rq){
+    const [t] = await _dbAll(`SELECT pg_moid, own_mid, amount, refunded FROM transactions WHERE id=?`, [rq.txId]); if (!t) return { error:'거래를 찾지 못했습니다.' }; if (t.refunded) return { error:'이미 환불 처리된 거래입니다.' }; if (!t.pg_moid) return { ok:true };
+    if (!t.own_mid) { const [s] = await _dbAll(`SELECT balance FROM users WHERE name=?`, [rq.seller]); if (!s || Number(s.balance) < rq.amount) return { error:'잔액 부족으로 환불 승인 불가' }; }
+    const c = await _payCancel(t.pg_moid, 'tx' + rq.txId, t.amount, '구매 환불'); return c.ok ? { ok:true, card:true, own:!!t.own_mid } : c;
+}
+const _refundBusy = new Set();
+// 시험 결제: 승인 → 전액 취소까지 되면 그 MID를 연다
+async function _ownTestDone(pay, out){
+    const say = async (error) => { await _dbRun(`UPDATE merchant_pay SET test_at=?, test_err=?` + (error ? '' : `, ok_mode=?, ok_at=?, ok_by=?`) + ` WHERE mid=?`, [new Date().toISOString(), error || null, ...(error ? [] : [KICC_MODE, new Date().toISOString(), pay.buyer]), pay.own_mid]); };
+    const c = await _payCancel(pay.moid, 'test', pay.amount, '시험 결제 취소'); if (!c.ok) { await say('승인은 됐지만 취소하지 못했습니다. ' + c.error); return { ok:false, error:'승인은 됐지만 취소하지 못했습니다. KICC 관리 화면에서 이 결제를 취소하고 시크릿 키를 확인해 주세요. (' + c.error + ')' }; }
+    await say(''); return { ok:true, test:true, msg:'승인과 취소를 확인했습니다. 이 가맹점은 자기 MID로 결제를 받을 수 있습니다.' };
+}
+const _ownTestFail = (pay, error) => pay.purpose === 'test' ? _dbRun(`UPDATE merchant_pay SET test_at=?, test_err=? WHERE mid=?`, [new Date().toISOString(), String(error).slice(0, 200), pay.own_mid]).catch(() => {}) : null;
+app.get('/api/admin/own-pay', async (req, res) => {
+    if (!requireAdmin(req, res)) return; res.set('Cache-Control', 'no-store');
+    try {
+        const d = new Date(Date.now() + 9 * 3600e3), from = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) - 9 * 3600e3).toISOString();
+        const rows = await _dbAll(`SELECT u.name, u.mid, m.data, p.user puser, p.src, p.key_enc IS NOT NULL haskey, p.ok_mode, p.ok_at, p.test_at, p.test_err FROM users u LEFT JOIN merchant_apps m ON m.user=u.name LEFT JOIN merchant_pay p ON p.mid=u.mid WHERE IFNULL(u.mid,'') NOT IN ('','LEGACY') ORDER BY u.mid_issued_at DESC, u.name`);
+        const sum = new Map(); for (const x of await _dbAll(`SELECT own_mid, amount, cancels, status FROM pg_payments WHERE own_mid IS NOT NULL AND IFNULL(purpose,'')='' AND mode=? AND approved_at>=?`, [KICC_MODE, from])) { const g = sum.get(x.own_mid) || { n:0, sum:0, back:0 }; g.n++; g.sum += x.amount; g.back += x.status === 'canceled' ? x.amount : _parseJson(x.cancels, []).filter(c => c.st === 'done').reduce((s, c) => s + c.amount, 0); sum.set(x.own_mid, g); }
+        const check = await _dbAll(`SELECT p.moid, p.orderId, p.buyer, p.seller, p.amount, p.status, p.cancels, p.own_mid, p.purpose, p.created_at, o.status ost FROM pg_payments p LEFT JOIN product_orders o ON o.id=p.orderId WHERE p.provider='kicc' AND (p.status='ambiguous' OR p.cancels LIKE '%"st":"wait"%' OR (p.status='canceled' AND p.approved_at IS NOT NULL AND p.tid=o.pg_tid AND o.status<>'refunded') OR (p.status='approved' AND p.orderId IS NULL AND IFNULL(p.purpose,'')='' AND p.approved_at < ?)) ORDER BY p.id DESC LIMIT 50`, [new Date(Date.now() - 6e5).toISOString()]);
+        res.json({ on:KICC_OWN, provider:PG_PROVIDER, mode:KICC_MODE, sim:_kiccIsSim(), common_key:!!_kiccLicenseKey(), month:d.getUTCMonth() + 1,
+            rows:rows.map(r => ({ user:r.name, company:_parseJson(r.data, {}).company || r.name, mid:r.mid, key:r.puser !== r.name ? '' : r.src === 'common' ? 'common' : r.haskey ? 'own' : '', ok:r.puser === r.name && r.ok_mode === KICC_MODE, ok_mode:r.ok_mode || '', ok_at:r.ok_at, test_at:r.test_at, test_err:r.test_err || '', month:sum.get(r.mid) || { n:0, sum:0, back:0 } })),
+            check:check.map(p => { const w = _parseJson(p.cancels, []).find(x => x.st === 'wait'); return { moid:p.moid, order:p.orderId, buyer:p.buyer, seller:p.seller, amount:w ? w.amount : p.amount, kind:p.status === 'ambiguous' ? 'pay' : w ? 'cancel' : p.status === 'approved' ? 'left' : 'gone', busy:!!(w && Date.now() - new Date(w.at) < 45000), test:p.purpose === 'test', mid:p.own_mid || '', at:p.created_at }; }) });
+    } catch (e) { res.status(500).json({ error:e.message }); }
+});
+app.post('/api/admin/own-pay', async (req, res) => {
+    const me = requireAdmin(req, res); if (!me) return; const on = req.body && req.body.on === true;
+    try { await _dbRun(`INSERT INTO settings (key,value) VALUES ('kicc_own',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, [on ? '1' : '0']); KICC_OWN = on; console.log('💳 가맹점 MID 결제', on ? '켬' : '끔', me); res.json({ success:true, on }); } catch (e) { res.status(500).json({ error:e.message }); }
+});
+app.post('/api/admin/own-pay/key', async (req, res) => {
+    const me = requireAdmin(req, res); if (!me) return; if (!_rrnConnOk(req)) return res.status(400).json({ error:'시크릿 키는 https 주소로 접속했을 때만 저장할 수 있습니다.' });
+    const b = req.body || {}, user = String(b.user || ''), common = b.common === true, key = String(b.key || '').trim(); if (!common && !/^[\x21-\x7e]{8,200}$/.test(key)) return res.status(400).json({ error:'시크릿 키를 확인해 주세요. 빈칸 없이 8자 이상입니다.' }); if (common && !_kiccLicenseKey() && !_kiccIsSim()) return res.status(400).json({ error:'서버에 공용 시크릿 키가 없습니다.' });
+    try { const [u] = await _dbAll(`SELECT IFNULL(mid,'') mid FROM users WHERE name=?`, [user]); if (!u || !_hasMid(u.mid)) return res.status(404).json({ error:'MID를 먼저 등록해 주세요.' });
+        await _dbRun(`INSERT INTO merchant_pay (mid,user,src,key_enc,updated_at,updated_by) VALUES (?,?,?,?,?,?) ON CONFLICT(mid) DO UPDATE SET user=excluded.user, src=excluded.src, key_enc=excluded.key_enc, updated_at=excluded.updated_at, updated_by=excluded.updated_by, ok_mode=NULL, ok_at=NULL, ok_by=NULL, test_at=NULL, test_err=NULL`, [u.mid, user, common ? 'common' : 'own', common ? null : _sealText(key, 'mid:' + u.mid), new Date().toISOString(), me]); res.json({ success:true });
+    } catch (e) { res.status(500).json({ error:e.message }); }
+});
+// 결과를 모르는 결제: 먼저 KICC에 조회하고, 조회로 알 수 없을 때만 관리자가 KICC 화면에서 본 대로 정한다
+app.post('/api/admin/own-pay/check', async (req, res) => {
+    const me = requireAdmin(req, res); if (!me) return; const { moid, act } = req.body || {};
+    try { const [p] = await _dbAll(`SELECT * FROM pg_payments WHERE moid=?`, [String(moid || '')]); if (!p) return res.status(404).json({ error:'결제 기록이 없습니다.' }); const w = _parseJson(p.cancels, []).find(x => x.st === 'wait'); if (act === 'cancel' && p.status === 'approved' && !p.orderId && !p.purpose && !w) { const c = await _payCancel(p.moid, 'left', p.amount, '구매 기록 없는 결제 취소'); return c.ok ? res.json({ success:true, msg:'결제를 취소했습니다.' }) : res.status(502).json({ error:c.error }); }
+        if (p.status !== 'ambiguous' && !w) return res.json({ success:true, msg:'이미 확인된 결제입니다.' }); if (w && Date.now() - new Date(w.at) < 45000) return res.status(409).json({ error:'지금 처리하는 중입니다. 1분 뒤 다시 눌러 주세요.' });
+        const now = new Date().toISOString();
+        if (act === 'done' || act === 'undo') { console.log('💳 관리자 확인', moid, act, me); if (w) { await _cancelMark(p.moid, w.ref, act === 'done' ? 'done' : ''); return res.json({ success:true, msg:act === 'done' ? '취소된 것으로 기록했습니다. 판매자가 환불을 다시 누르면 주문이 마무리됩니다.' : '취소되지 않은 것으로 기록했습니다. 환불을 다시 시도할 수 있습니다.' }); }
+            await _dbRun(`UPDATE pg_payments SET status=?, updated_at=?, fail_reason=? WHERE moid=? AND status='ambiguous'`, [act === 'done' ? 'canceled' : 'error', now, '관리자 확인: ' + (act === 'done' ? '취소됨' : '결제 안 됨'), p.moid]); return res.json({ success:true, msg:'기록했습니다.' }); }
+        const q = await _payLook(p); if (!q.ok) return res.json({ success:true, unknown:true, msg:'KICC에서 조회하지 못했습니다. KICC 관리 화면에서 확인한 뒤 아래에서 골라 주세요.' + (/[가-힣]/.test(q.error || '') ? ' (' + q.error + ')' : '') });
+        if (_payGone(q)) { if (w && w.amount === p.amount) await _cancelMark(p.moid, w.ref, 'done'); else if (!w) await _dbRun(`UPDATE pg_payments SET status='canceled', canceled_at=?, updated_at=? WHERE moid=?`, [now, now, p.moid]); else return res.json({ success:true, unknown:true, msg:'일부 취소라 조회만으로 알 수 없습니다. KICC 관리 화면에서 확인해 주세요.' }); return res.json({ success:true, msg:'KICC에서 취소된 것을 확인했습니다.' + (w && p.orderId ? ' 판매자가 환불을 다시 누르면 주문이 마무리됩니다.' : '') }); }
+        if (w) return res.json({ success:true, unknown:true, msg:'KICC에 취소 기록이 보이지 않습니다. KICC 관리 화면에서 한 번 더 확인해 주세요.' });
+        if (!q.found) return res.json({ success:true, unknown:true, msg:'KICC에서 이 결제를 찾지 못했습니다. KICC 관리 화면에서 한 번 더 확인해 주세요.' });
+        await _dbRun(`UPDATE pg_payments SET status='approved', tid=?, approved_at=COALESCE(approved_at,?), updated_at=? WHERE moid=? AND status='ambiguous'`, [q.pgCno, now, now, p.moid]); const c = await _payCancel(p.moid, 'amb', p.amount, '결과 불명 결제 취소'); return c.ok ? res.json({ success:true, msg:'KICC에 결제가 남아 있어 취소했습니다.' }) : res.status(502).json({ error:c.error });
+    } catch (e) { res.status(500).json({ error:e.message }); }
+});
 // 💳 판매자(가맹점) MID 게이트 — 규제업종 판매자가 MID 미발급이면 결제 차단 메시지 반환(없으면 null)
 function _requireSellerMid(seller, cb){
     if (!seller) return cb(null);
     db.get(`SELECT business_type, IFNULL(mid,'') mid FROM users WHERE name=?`, [seller], (e, s) => {
         if (e || !s) return cb(null);
         if (KICC_REG_TYPES.includes(s.business_type) && !s.mid) return cb('판매자(가맹점)의 KICC 심사·MID 발급이 아직 완료되지 않아 결제할 수 없습니다. 가맹점 승인 후 다시 시도해 주세요.');
-        cb(null);
+        _ownAcct(seller).then(w => cb(w.error || null), () => cb('판매자의 결제 정보를 확인하지 못했습니다. 잠시 뒤 다시 시도해 주세요.'));
     });
 }
 
@@ -3887,7 +4024,7 @@ app.post('/api/admin/approve', (req, res) => {
         db.get(`SELECT name, amount, status FROM withdrawals WHERE id = ?`, [id], (ge, w) => {
             if (ge) return res.status(500).json({ error: ge.message });
             if (!w) return res.status(404).json({ error: '출금 신청을 찾을 수 없습니다.' });
-            db.serialize(() => {
+            _tx(() => {
                 db.run('BEGIN IMMEDIATE');
                 db.run(`UPDATE withdrawals SET status = '반려' WHERE id = ? AND status = '대기'`, [id], function(ue) {
                     if (ue) { db.run('ROLLBACK'); return res.status(500).json({ error: ue.message }); }
@@ -3917,7 +4054,7 @@ app.post('/api/transfer', (req, res) => {
     db.get(`SELECT name FROM users WHERE name = ?`, [receiver], (er, rRow) => {
         if (!rRow) return res.status(404).json({ error: "받는 사람 계정이 없습니다." });
         const rawDate = new Date().toISOString(); const date = new Date().toLocaleString('ko-KR');
-        db.serialize(() => {
+        _tx(() => {
             db.run('BEGIN IMMEDIATE');
             // 잔액 가드 원자화: balance >= amount 조건부 차감 → changes=0이면 잔액부족으로 롤백
             db.run(`UPDATE users SET balance = balance - ? WHERE name = ? AND balance >= ?`, [amount, sender, amount], function(e2) {
@@ -3975,7 +4112,7 @@ app.post('/api/lockfile/:token/open', (req, res) => {
             if (row.pwHash && !verifyPassword(password, row.pwHash)) return res.status(403).json({ error: '암호가 일치하지 않습니다.', needPw: true });
             if (row.price > 0) {
                 const rawDate = new Date().toISOString(); const date = new Date().toLocaleString('ko-KR');
-                db.serialize(() => {
+                _tx(() => {
                     db.run('BEGIN IMMEDIATE');
                     db.run(`UPDATE users SET balance = balance - ? WHERE name = ? AND balance >= ?`, [row.price, me, row.price], function (ue) {
                         if (ue || this.changes === 0) { db.run('ROLLBACK'); return res.status(400).json({ error: '잔액이 부족합니다.', needPay: true, price: row.price }); }
@@ -4023,7 +4160,7 @@ app.post('/api/cloud/purchase', (req, res) => {
     const addBytes = Math.round(gb * 1024 * 1024 * 1024);
     const date = new Date().toLocaleString('ko-KR'); const rawDate = new Date().toISOString();
     // 원자적 잔액 차감(BEGIN IMMEDIATE + balance>=? 조건부 + changes 가드) → /api/transfer와 동일 패턴. 스토리지 크레딧도 같은 트랜잭션 안에서 처리.
-    db.serialize(() => {
+    _tx(() => {
         db.run('BEGIN IMMEDIATE');
         db.run(`UPDATE users SET balance = balance - ? WHERE name = ? AND balance >= ?`, [price, name, price], function(ue) {
             if (ue) { db.run('ROLLBACK'); return res.status(500).json({ error: ue.message }); }
@@ -5213,7 +5350,7 @@ app.post('/api/order/approve', (req, res) => {
                 if (managed && amount <= 0) return res.status(400).json({ error: '금액이 확정되지 않은 의뢰서입니다. 먼저 금액을 확정(재견적)하세요.' });
                 if (managed && amount > 0) {
                     // 💰 에스크로: 승인 시 자금이 Admin 보관으로 이동. pending→approved 원자적 플립으로 동시 승인 이중결제 차단.
-                    db.serialize(() => {
+                    _tx(() => {
                         db.run('BEGIN IMMEDIATE');
                         db.run(`UPDATE product_orders SET status = 'approved' WHERE id = ? AND status = 'pending'`, [orderId], function(fe) {
                             if (fe) { db.run('ROLLBACK'); return res.status(500).json({ error: fe.message }); }
@@ -5247,7 +5384,7 @@ app.post('/api/order/approve', (req, res) => {
                     });
                 } else {
                     // ★배민식 카드수령 모델★(일반 상점): 승인 = 주문확정 + 매출기록만. 구매자 잔액 이동 없음. pending→approved 원자적 플립.
-                    db.serialize(() => {
+                    _tx(() => {
                         db.run('BEGIN IMMEDIATE');
                         db.run(`UPDATE product_orders SET status = 'approved' WHERE id = ? AND status = 'pending'`, [orderId], function(fe) {
                             if (fe) { db.run('ROLLBACK'); return res.status(500).json({ error: fe.message }); }
@@ -5270,14 +5407,19 @@ app.post('/api/order/approve', (req, res) => {
 
 // 💳 구매자 결제 — 기공소가 금액확정·승인(awaiting_payment)한 주문을 구매자가 결제 → 에스크로 보관(→approved).
 // 🔐 [카드결제 검증] KICC 결제창 승인(pg_payments)을 1회성으로 소비(consume). moid 없으면 mock(검증 생략). cb(err, pg|null)
-function _consumePgPayment(moid, buyer, amount, cb) {
+function _consumePgPayment(moid, buyer, amount, cb, sellers) {
     moid = String(moid || '').trim();
+    if (!moid && PG_PROVIDER === 'kicc') return cb(new Error('결제 정보가 없습니다. 다시 결제해 주세요.'));
     if (!moid) return cb(null, null);   // mock 모드(검증 없음)
     db.get(`SELECT * FROM pg_payments WHERE moid=?`, [moid], (e, p) => {
         if (e) return cb(e);
         if (!p) return cb(new Error('결제 정보를 찾을 수 없습니다.'));
         if (p.buyer !== buyer) return cb(new Error('결제자 정보가 일치하지 않습니다.'));
         if (p.status !== 'approved') return cb(new Error('승인되지 않았거나 이미 사용된 결제입니다.'));
+        if (p.orderId || p.purpose) return cb(new Error('다른 주문에 쓴 결제입니다.'));
+        if (p.cancels && p.cancels !== '[]') return cb(new Error('취소한 결제입니다.'));
+        if (p.seller && (sellers || []).some(x => x !== p.seller)) return cb(new Error('다른 판매자에게 낸 결제입니다.'));
+        if (p.own_mid && !(sellers || []).length) return cb(new Error('판매자를 확인하지 못했습니다.'));
         if (amount && Number(p.amount) !== Number(amount)) return cb(new Error('결제 금액이 주문 금액과 일치하지 않습니다.'));
         db.run(`UPDATE pg_payments SET status='captured', updated_at=? WHERE moid=? AND status='approved'`, [new Date().toISOString(), moid], function (ue) {
             if (ue) return cb(ue);
@@ -5303,29 +5445,29 @@ app.post('/api/order/pay', (req, res) => {
             if (pe) return res.status(400).json({ error: '카드 결제 검증 실패: ' + pe.message });
             const admin = _adminAccount();
             const pgApproval = pg ? (pg.approvalNo || null) : ('PGMOCK-' + Date.now());
-            const pgTid = pg ? (pg.tid || null) : null;
+            const pgTid = pg ? (pg.tid || null) : null, own = pg ? (pg.own_mid || null) : null;
             db.get(`SELECT name FROM products WHERE id = ?`, [ord.productId], (e3, pRow) => {
                 const pName = (pRow && pRow.name) || ord.productId;
                 const date = new Date().toLocaleString('ko-KR');
-                db.serialize(() => {
+                _tx(() => {
                     db.run('BEGIN IMMEDIATE');
-                    db.run(`UPDATE product_orders SET status='approved', pay_method='card', pg_approval=?, pg_tid=? WHERE id=? AND status='awaiting_payment'`, [pgApproval, pgTid, orderId], function (fe) {
+                    db.run(`UPDATE product_orders SET status='approved', pay_method='card', pg_approval=?, pg_tid=?, own_mid=? WHERE id=? AND status='awaiting_payment'`, [pgApproval, pgTid, own, orderId], function (fe) {
                         if (fe) { db.run('ROLLBACK'); return res.status(500).json({ error: fe.message }); }
                         if (this.changes === 0) { db.run('ROLLBACK'); return res.status(400).json({ error: '이미 처리된 주문입니다.' }); }
                         const makeKind = /^\[리메이크\]/.test(ord.memo || '') ? '리메이크' : (/^\[리페어\]/.test(ord.memo || '') ? '리페어' : '신규제작');
-                        db.run(`INSERT INTO transactions (buyer, seller, productId, productName, amount, purchaseType, rawDate, date, pay_method, pg_approval, pg_tid, make_kind) VALUES (?, ?, ?, ?, ?, 'original', ?, ?, 'card', ?, ?, ?)`,
-                            [ord.buyer, ord.seller, ord.productId, pName, amount, new Date().toISOString(), date, pgApproval, pgTid, makeKind],
+                        db.run(`INSERT INTO transactions (buyer, seller, productId, productName, amount, purchaseType, rawDate, date, pay_method, pg_approval, pg_tid, make_kind, own_mid, pg_moid) VALUES (?, ?, ?, ?, ?, 'original', ?, ?, 'card', ?, ?, ?, ?, ?)`,
+                            [ord.buyer, ord.seller, ord.productId, pName, amount, new Date().toISOString(), date, pgApproval, pgTid, makeKind, own, pg ? pg.moid : null],
                             function (ie) {
                                 if (ie) { db.run('ROLLBACK'); return res.status(500).json({ error: ie.message }); }
                                 const txId = this.lastID;
-                                db.run(`UPDATE product_orders SET txId=?, escrow_held=? WHERE id=?`, [txId, amount, orderId]);
-                                db.run(`UPDATE users SET balance = balance + ? WHERE name = ?`, [amount, admin]);   // 카드자금 → Admin 에스크로 보관
+                                db.run(`UPDATE product_orders SET txId=?, escrow_held=? WHERE id=?`, [txId, own ? 0 : amount, orderId]);
+                                if (!own) db.run(`UPDATE users SET balance = balance + ? WHERE name = ?`, [amount, admin]);   // 카드자금 → Admin 에스크로 보관
                                 db.run('COMMIT', () => { _notifyOrderStatus(ord.buyer, ord.seller, orderId, 'approved', `💳 [결제 완료] 결제(${amount.toLocaleString()}원)가 완료되었습니다. 판매자가 상품을 준비합니다.`); _autoFavIfLab(ord.buyer, ord.productId); res.json({ success: true, txId, amount, escrow: true, payMethod: 'card' }); });
                             });
                     });
                 });
             });
-        });
+        }, [ord.seller]);
         });
     });
 });
@@ -5461,11 +5603,12 @@ app.post('/api/order/status', (req, res) => {
             if (ord.status === 'confirmed') return res.status(400).json({ error: '구매확정된 주문은 환불할 수 없습니다.' });
             if (!['approved', 'shipping', 'delivered', 'refund_requested'].includes(ord.status)) return res.status(400).json({ error: '배송 완료 전(구매확정 전) 주문만 환불할 수 있습니다.' });
             const hold = ord.escrow_held || 0;
+            const paid = hold || (ord.own_mid ? Number(ord.amount) || 0 : 0);   // 가맹점 MID 결제는 보관금이 없다
             const isCard = ord.pay_method === 'card';   // 💳 카드결제 주문 → PG 취소(카드사로 환불), 구매자 지갑 미입금
-            const _refundMsg = hold > 0
-                ? (isCard ? `↩️ [환불 완료] 카드 결제(${hold.toLocaleString()}원)가 취소되어 카드사로 환불됩니다.` : `↩️ [환불 완료] 결제금액(${hold.toLocaleString()}원)이 구매자에게 환불되었습니다.`)
+            const _refundMsg = paid > 0
+                ? (isCard ? `↩️ [환불 완료] 카드 결제(${paid.toLocaleString()}원)가 취소되어 카드사로 환불됩니다.` : `↩️ [환불 완료] 결제금액(${hold.toLocaleString()}원)이 구매자에게 환불되었습니다.`)
                 : '↩️ [환불 처리] 주문이 환불 처리되었습니다.';
-            const _finish = () => db.run(`UPDATE product_orders SET status = 'refunded', escrow_held = 0 WHERE id = ?`, [orderId], () => { _notifyOrderStatus(ord.buyer, ord.seller, orderId, 'refunded', _refundMsg + ' 이 대화방은 종료됩니다.'); _closeOrderRoom(orderId, ord.buyer, ord.seller); res.json({ success: true, refundedToBuyer: (hold > 0 && !isCard) ? hold : 0, refundedToCard: (hold > 0 && isCard) ? hold : 0 }); });
+            const _finish = () => db.run(`UPDATE product_orders SET status = 'refunded', escrow_held = 0 WHERE id = ?`, [orderId], () => { _notifyOrderStatus(ord.buyer, ord.seller, orderId, 'refunded', _refundMsg + ' 이 대화방은 종료됩니다.'); _closeOrderRoom(orderId, ord.buyer, ord.seller); res.json({ success: true, refundedToBuyer: (hold > 0 && !isCard) ? hold : 0, refundedToCard: (paid > 0 && isCard) ? paid : 0 }); });
             const _markTx = () => {
                 if (ord.txId) {
                     db.get(`SELECT * FROM transactions WHERE id = ?`, [ord.txId], (e3, otx) => {
@@ -5478,10 +5621,10 @@ app.post('/api/order/status', (req, res) => {
                     });
                 } else { _finish(); }
             };
-            if (hold > 0) {
+            const _move = () => { if (hold > 0) {
                 // 💰 에스크로 반환: Admin 보관금액 차감(원자적). 잔액결제면 구매자 지갑 환불, 카드결제면 PG 취소(구매자 지갑 미입금).
                 const admin = _adminAccount();
-                db.serialize(() => {
+                _tx(() => {
                     db.run('BEGIN IMMEDIATE');
                     db.run(`UPDATE users SET balance = balance - ? WHERE name = ? AND balance >= ?`, [hold, admin, hold], function(ue) {
                         if (ue) { db.run('ROLLBACK'); return res.status(500).json({ error: ue.message }); }
@@ -5490,7 +5633,10 @@ app.post('/api/order/status', (req, res) => {
                         db.run('COMMIT', () => _markTx());
                     });
                 });
-            } else { _markTx(); }
+            } else { _markTx(); } };
+            if (_refundBusy.has(ord.id)) return res.status(409).json({ error: '환불을 처리하고 있습니다. 잠시만 기다려 주세요.' });
+            _refundBusy.add(ord.id); res.on('close', () => _refundBusy.delete(ord.id));
+            _refundOrderCard(ord, hold).then(c => c.ok ? _move() : res.status(502).json({ error: c.error })).catch(e => { console.error('카드 취소 오류:', e.message); res.status(500).json({ error: '카드 취소를 처리하지 못했습니다. 관리자에게 문의해 주세요.' }); });
         } else {
             // 배송완료 시각 기록(자동확정 5영업일 기준). 배송중/완료 상태 변경.
             const dlvAt = (status === 'delivered') ? (ord.delivered_at || new Date().toISOString()) : ord.delivered_at;
@@ -5704,10 +5850,10 @@ function _settleDueISO(confirmedAt, deliveredAt) {
 function _autoConfirmSweep() {
     try {
         const cutoff = _businessDaysAgoISO(5);   // 제4조 마: 5영업일 경과
-        db.all(`SELECT id, buyer, seller, delivered_at FROM product_orders WHERE status='delivered' AND escrow_held > 0 AND settled = 0 AND delivered_at IS NOT NULL AND delivered_at <= ?`, [cutoff], (e, rows) => {
+        db.all(`SELECT id, buyer, seller, delivered_at, own_mid FROM product_orders WHERE status='delivered' AND (escrow_held > 0 OR own_mid IS NOT NULL) AND settled = 0 AND delivered_at IS NOT NULL AND delivered_at <= ?`, [cutoff], (e, rows) => {
             if (e || !rows || !rows.length) return;
             const now = new Date(); const month = _kstMonth();   // 정산 귀속월(KST 기준)
-            rows.forEach(r => db.run(`UPDATE product_orders SET status='confirmed', confirmed_at = ?, settle_month = ? WHERE id = ?`, [now.toISOString(), month, r.id], () => { _notifyOrderStatus(r.buyer, r.seller, r.id, 'confirmed', '🎉 [자동 완결] 상품서비스 제공 후 5영업일 경과로 자동 완결(구매확정) 처리되었습니다. 완결 후 3영업일 이내에 수수료(2.7%)를 제외한 금액이 판매자에게 지급됩니다. 이 대화방은 종료됩니다.'); _closeOrderRoom(r.id, r.buyer, r.seller); }));
+            rows.forEach(r => db.run(`UPDATE product_orders SET status='confirmed', confirmed_at = ?, settle_month = ? WHERE id = ?`, [now.toISOString(), month, r.id], () => { _notifyOrderStatus(r.buyer, r.seller, r.id, 'confirmed', '🎉 [자동 완결] 상품서비스 제공 후 5영업일 경과로 자동 완결(구매확정) 처리되었습니다. ' + (r.own_mid ? '' : '완결 후 3영업일 이내에 수수료(2.7%)를 제외한 금액이 판매자에게 지급됩니다. ') + '이 대화방은 종료됩니다.'); _closeOrderRoom(r.id, r.buyer, r.seller); }));
             console.log(`[에스크로] 자동 완결(구매확정) ${rows.length}건 (5영업일 경과)`);
         });
     } catch (_) {}
@@ -6011,23 +6157,23 @@ app.post('/api/buy', (req, res) => {
         if (se) return res.status(500).json({ error: se.message });
         if (!sRow) return res.status(404).json({ error: '판매자를 찾을 수 없습니다.' });
         const dateStr = new Date().toLocaleString('ko-KR');
-        const _insertTx = (pgApproval) => {
-            db.run(`INSERT INTO transactions (buyer, seller, productId, productName, amount, purchaseType, rawDate, date, pay_method, pg_approval) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                [buyer, seller, req.body.productId, req.body.productName, amount, pType, rawDate, dateStr, payMethod, pgApproval || null],
+        const _insertTx = (pgApproval, pg) => {
+            db.run(`INSERT INTO transactions (buyer, seller, productId, productName, amount, purchaseType, rawDate, date, pay_method, pg_approval, pg_tid, own_mid, pg_moid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                [buyer, seller, req.body.productId, req.body.productName, amount, pType, rawDate, dateStr, payMethod, pgApproval || null, pg ? pg.tid : null, pg ? pg.own_mid : null, pg ? pg.moid : null],
                 () => res.json({ success: true, payMethod, approvalNo: pgApproval || null }));
         };
         // 💳 카드 전용(잔액 폐지). KICC면 pgMoid 검증, mock이면 그대로 승인. 외부 카드 자금 → 판매자 입금(구매자 미차감).
         _consumePgPayment(req.body.pgMoid, buyer, amount, (pe, pg) => {
             if (pe) return res.status(400).json({ error: '카드 결제 검증 실패: ' + pe.message });
             const pgApproval = pg ? (pg.approvalNo || null) : ('PGMOCK-' + Date.now());
-            db.serialize(() => {
+            _tx(() => {
                 db.run('BEGIN IMMEDIATE');
-                db.run(`UPDATE users SET balance = balance + ? WHERE name = ?`, [amount, seller], function (ue) {
+                db.run(`UPDATE users SET balance = balance + ? WHERE name = ?`, [pg && pg.own_mid ? 0 : amount, seller], function (ue) {
                     if (ue) { db.run('ROLLBACK'); return res.status(500).json({ error: ue.message }); }
-                    db.run('COMMIT', () => _insertTx(pgApproval));
+                    db.run('COMMIT', () => _insertTx(pgApproval, pg));
                 });
             });
-        });
+        }, [seller]);
     });
     });
 });
@@ -6066,17 +6212,17 @@ app.post('/api/buy/cart', (req, res) => {
             const _recordTxs = () => {
                 items.forEach((it, idx) => {
                     const itemRaw = new Date(now.getTime() + idx).toISOString();
-                    db.run(`INSERT INTO transactions (buyer, seller, productId, productName, amount, purchaseType, rawDate, date, pay_method, pg_approval) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'card', ?)`,
-                        [buyer, it.seller, it.productId, it.productName, Number(it.amount) || 0, it.purchaseType || 'original', itemRaw, dateStr, pgApproval],
+                    db.run(`INSERT INTO transactions (buyer, seller, productId, productName, amount, purchaseType, rawDate, date, pay_method, pg_approval, pg_tid, own_mid, pg_moid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'card', ?, ?, ?, ?)`,
+                        [buyer, it.seller, it.productId, it.productName, Number(it.amount) || 0, it.purchaseType || 'original', itemRaw, dateStr, pgApproval, pg ? pg.tid : null, pg ? pg.own_mid : null, pg ? pg.moid : null],
                         function (e) { if (idx === items.length - 1) res.json({ success: true, count: items.length, total, payMethod: 'card', approvalNo: pgApproval }); });
                 });
             };
-            db.serialize(() => {
+            _tx(() => {
                 db.run('BEGIN IMMEDIATE');
-                for (const s of sellers) db.run(`UPDATE users SET balance = balance + ? WHERE name = ?`, [sellerSums[s], s]);
+                for (const s of sellers) db.run(`UPDATE users SET balance = balance + ? WHERE name = ?`, [pg && pg.own_mid ? 0 : sellerSums[s], s]);
                 db.run('COMMIT', () => _recordTxs());
             });
-        });
+        }, sellers);
         });
     };
     if (!_pids.length) return _afterPrice();
@@ -6111,7 +6257,7 @@ app.post('/api/check/issue', (req, res) => {
     const checkId = 'META_QR_' + Date.now(); const secretKey = Math.floor(100000 + Math.random() * 900000).toString();
     const signature = generateECCInverseSignature(checkId, secretKey, amount); const date = new Date().toLocaleString('ko-KR'); const rawDate = new Date().toISOString();
     // 원자적 조건부 차감(잔액 부족 시 발행 안 됨)
-    db.serialize(() => {
+    _tx(() => {
         db.run('BEGIN IMMEDIATE');
         db.run(`UPDATE users SET balance = balance - ? WHERE name = ? AND balance >= ?`, [amount, issuer, amount], function(ue) {
             if (ue) { db.run('ROLLBACK'); return res.status(500).json({ error: ue.message }); }
@@ -6135,7 +6281,7 @@ app.post('/api/check/redeem', (req, res) => {
         if (!row) return res.status(404).json({ error: "이미 회수되었거나 무효한 핀입니다." });
         const date = new Date().toLocaleString('ko-KR'); const rawDate = new Date().toISOString();
         // 원자적 회수: is_used 조건부 플립으로 이중 회수 차단
-        db.serialize(() => {
+        _tx(() => {
             db.run('BEGIN IMMEDIATE');
             db.run(`UPDATE qr_checks SET is_used = 1 WHERE id = ? AND is_used = 0`, [row.id], function(ue) {
                 if (ue) { db.run('ROLLBACK'); return res.status(500).json({ error: ue.message }); }
@@ -6435,8 +6581,8 @@ app.post('/api/refund/request', (req, res) => {
             return res.status(400).json({ error: "해당 거래 유형은 환불할 수 없습니다." });
         }
         // 🔒 에스크로/구매확정/정산 주문은 이 경로 금지 — 주문 상세(/api/order/status)로만 환불.
-        db.get(`SELECT id, status, escrow_held, settled FROM product_orders WHERE txId = ?`, [txId], (eo, ord) => {
-            if (ord && (Number(ord.escrow_held) > 0 || ord.settled || ['confirmed', 'settled'].includes(ord.status))) {
+        db.get(`SELECT id, status, escrow_held, settled, own_mid FROM product_orders WHERE txId = ?`, [txId], (eo, ord) => {
+            if (ord && (Number(ord.escrow_held) > 0 || ord.own_mid || ord.settled || ['confirmed', 'settled'].includes(ord.status))) {
                 return res.status(400).json({ error: "에스크로/구매확정 주문은 주문 상세에서 환불 요청해 주세요." });
             }
             db.get(`SELECT * FROM refund_requests WHERE txId = ? AND status = 'pending'`, [txId], (e2, existing) => {
@@ -6477,29 +6623,33 @@ app.post('/api/refund/decide', (req, res) => {
             db.run(`UPDATE refund_requests SET status = 'rejected', decision_date = ? WHERE id = ? AND status = 'pending'`, [date, requestId], () => res.json({ success: true, status: 'rejected' }));
         } else if(decision === 'approve') {
             // 🔒 에스크로/구매확정/정산 주문은 이 경로 금지(→ /api/order/status).
-            db.get(`SELECT escrow_held, settled, status FROM product_orders WHERE txId = ?`, [rq.txId], (eo, ord) => {
-                if (ord && (Number(ord.escrow_held) > 0 || ord.settled || ['confirmed', 'settled'].includes(ord.status))) {
+            db.get(`SELECT escrow_held, settled, status, own_mid FROM product_orders WHERE txId = ?`, [rq.txId], (eo, ord) => {
+                if (ord && (Number(ord.escrow_held) > 0 || ord.own_mid || ord.settled || ['confirmed', 'settled'].includes(ord.status))) {
                     return res.status(400).json({ error: '에스크로/구매확정 주문은 주문 상세에서 처리해 주세요.' });
                 }
+                if (_refundBusy.has('tx' + rq.txId)) return res.status(409).json({ error: '환불을 처리하고 있습니다. 잠시만 기다려 주세요.' });
+                _refundBusy.add('tx' + rq.txId); res.on('close', () => _refundBusy.delete('tx' + rq.txId));
                 const rawDate = new Date().toISOString();
-                db.serialize(() => {
+                _refundTxCard(rq).then(pc => { if (!pc.ok) return res.status(502).json({ error: pc.error });
+                _tx(() => {
                     db.run('BEGIN IMMEDIATE');
                     // 요청 상태 원자적 확정(이중 환불 차단)
                     db.run(`UPDATE refund_requests SET status = 'approved', decision_date = ? WHERE id = ? AND status = 'pending'`, [date, requestId], function(fe) {
                         if (fe) { db.run('ROLLBACK'); return res.status(500).json({ error: fe.message }); }
                         if (this.changes === 0) { db.run('ROLLBACK'); return res.status(400).json({ error: '이미 처리된 요청입니다.' }); }
                         // 판매자 → 구매자 환불(원자적 조건부 차감)
-                        db.run(`UPDATE users SET balance = balance - ? WHERE name = ? AND balance >= ?`, [rq.amount, rq.seller, rq.amount], function(ue) {
+                        db.run(`UPDATE users SET balance = balance - ? WHERE name = ? AND (balance >= ? OR ? = 1)`, [pc.own ? 0 : rq.amount, rq.seller, rq.amount, pc.own ? 1 : 0], function(ue) {
                             if (ue) { db.run('ROLLBACK'); return res.status(500).json({ error: ue.message }); }
                             if (this.changes === 0) { db.run('ROLLBACK'); return res.status(400).json({ error: '잔액 부족으로 환불 승인 불가' }); }
-                            db.run(`UPDATE users SET balance = balance + ? WHERE name = ?`, [rq.amount, rq.buyer]);
+                            if (!pc.card) db.run(`UPDATE users SET balance = balance + ? WHERE name = ?`, [rq.amount, rq.buyer]);   // 카드는 카드사로 돌아간다
                             db.run(`UPDATE transactions SET refunded = 1 WHERE id = ?`, [rq.txId]);
                             db.run(`INSERT INTO transactions (buyer, seller, productId, productName, amount, purchaseType, rawDate, date, refunded) VALUES (?, ?, ?, ?, ?, 'refund', ?, ?, 1)`,
                                 [rq.seller, rq.buyer, rq.productId, `[환불] ${rq.productName}`, rq.amount, rawDate, date]);
-                            db.run('COMMIT', () => res.json({ success: true, status: 'approved', amount: rq.amount }));
+                            db.run('COMMIT', () => res.json({ success: true, status: 'approved', amount: rq.amount, card: !!pc.card }));
                         });
                     });
                 });
+                }).catch(e => { console.error('환불 오류:', e.message); if (!res.headersSent) res.status(500).json({ error: '환불을 처리하지 못했습니다. 관리자에게 문의해 주세요.' }); });
             });
         } else {
             res.status(400).json({ error: '결정 유형이 올바르지 않습니다.' });
@@ -7419,7 +7569,7 @@ function _executeSettlement(seller, opts, cb) {
                 if (BANK_PROVIDER !== 'wallet' && (!bank || !account)) return cb && cb(Object.assign(new Error('정산 대상 상점의 출금 계좌(은행/계좌번호)가 등록되지 않아 지급을 보류했습니다.'), { code: 'ACCOUNT_MISSING' }));
                 const now = new Date().toLocaleString('ko-KR');
                 const itemsJson = JSON.stringify(rows.map(r => ({ orderId: r.id, name: r.productName || r.id, buyer: r.buyer, amount: r.escrow_held || 0 })));
-                db.serialize(() => {
+                _tx(() => {
                     db.run('BEGIN IMMEDIATE');
                     // 이중 정산 차단: settled=0 조건부 플립을 먼저 수행(이미 정산됐으면 this.changes===0 → 롤백).
                     db.run(`UPDATE product_orders SET settled = 1, settled_at = ? WHERE settled = 0 AND id IN (${ids.map(() => '?').join(',')})`, [raw, ...ids], function (fe) {
