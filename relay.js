@@ -448,6 +448,34 @@ function _serveViewerAsset(res, name) {
     res.sendFile(name, { root: VIEWER_DIR, cacheControl: false });   // 수정 시각을 함께 보내 안 바뀐 파일은 304(뷰어 한 번에 약 1.6MB 절약)
 }
 app.get('/cbct_suite.html', (req, res) => _serveViewerAsset(res, 'cbct_suite.html'));
+// CEPH_NET_START. 교정분석 자동 계측 모델: 정해진 파일만 내보낸다.
+for(const [name,mime] of Object.entries({
+  'ak-ceph-1.0.bin':'application/octet-stream',
+  'ak-ceph-1.1.bin':'application/octet-stream',
+  'ak-ceph-1.2.bin':'application/octet-stream',
+  'ak-piece-1-anterior.onnx':'application/octet-stream',
+  'ak-piece-1-molar.onnx':'application/octet-stream',
+  'ak-piece-1-nasal.onnx':'application/octet-stream',
+  'ak-piece-1-ramus.onnx':'application/octet-stream',
+  'worker.js':'application/javascript',
+  'ort.webgpu.min.js':'application/javascript',
+  'ort.wasm.min.js':'application/javascript',
+  'ort-wasm-simd-threaded.mjs':'application/javascript',
+  'ort-wasm-simd-threaded.jsep.mjs':'application/javascript',
+  'ort-wasm-simd-threaded.wasm':'application/wasm',
+  'ort-wasm-simd-threaded.jsep.wasm':'application/wasm',
+  'MODEL.md':'text/plain; charset=utf-8',
+  'NOTICE.txt':'text/plain; charset=utf-8',
+  'ORT-LICENSE.txt':'text/plain; charset=utf-8',
+})){
+  app.get('/ceph-net/'+name,(req,res)=>{
+    res.setHeader('X-Content-Type-Options','nosniff');
+    res.setHeader('Cache-Control', /\.(bin|onnx|wasm)$/.test(name)?'public,max-age=2592000,immutable':'no-cache');
+    res.type(mime);
+    res.sendFile(name,{root:path.join(__dirname,'ceph-net'),cacheControl:false},e=>{ if(e&&!res.headersSent)res.status(404).end(); });
+  });
+}
+// CEPH_NET_END
 app.get('/ict_face.js', (req, res) => _serveViewerAsset(res, 'ict_face.js'));
 app.get('/ict_facemesh.js', (req, res) => _serveViewerAsset(res, 'ict_facemesh.js'));
 app.get('/ict_teeth.js', (req, res) => _serveViewerAsset(res, 'ict_teeth.js'));
@@ -988,7 +1016,7 @@ function initTables() {
         db.run(`ALTER TABLE stores ADD COLUMN description TEXT`, () => {});
         // 🚀 [v6] 상점 카테고리 (브랜드 정체성)
         db.run(`ALTER TABLE stores ADD COLUMN category TEXT DEFAULT 'general'`, () => {});
-        // 🧾 세금계산서용: 상점(공급자) 구분(business/individual) + 번호(사업자등록번호/주민등록번호)
+        // 🧾 상점 구분(business/individual) + 번호(사업자등록번호/주민등록번호)
         db.run(`ALTER TABLE stores ADD COLUMN bizType TEXT DEFAULT 'business'`, () => {});
         db.run(`ALTER TABLE stores ADD COLUMN bizNo TEXT`, () => {});
         // 💰 [에스크로] Admin 통합관리 상점 플래그: 1이면 이 상점 판매대금은 Admin(hi840508)이 보관→정산으로 지급
@@ -1022,7 +1050,7 @@ function initTables() {
         db.run(`ALTER TABLE users ADD COLUMN approval_status TEXT DEFAULT 'approved'`, () => {});  // approved | pending | rejected
         db.run(`ALTER TABLE users ADD COLUMN approval_note TEXT`, () => {});      // 승인/거절 사유
         db.run(`ALTER TABLE users ADD COLUMN shipping_address TEXT`, () => {});
-        // 🧾 세금계산서용 사업자 정보(공급받는자 자동 반영): 회원가입~발행 연결
+        // 🧾 사업자 정보
         db.run(`ALTER TABLE users ADD COLUMN biz_no TEXT`, () => {});         // 사업자등록번호(개인=주민 대체 가능)
         db.run(`ALTER TABLE users ADD COLUMN biz_company TEXT`, () => {});    // 상호(사업자등록증상)
         db.run(`ALTER TABLE users ADD COLUMN partner_clinics TEXT`, () => {});   // 🦷 치과기공소 거래처(거래 치과) JSON 배열 — 가입 시 필수
@@ -1085,8 +1113,7 @@ function initTables() {
         db.run(`ALTER TABLE transactions ADD COLUMN pg_tid TEXT`, () => {});
         db.run(`ALTER TABLE product_orders ADD COLUMN pg_tid TEXT`, () => {});
         db.run(`ALTER TABLE product_orders ADD COLUMN patientKey TEXT`, () => {});   // 🧑‍⚕️ 주문의 환자키 — 주문방에서 받은 파일을 이 환자에 귀속할 때 사용
-        // 💸 [정산 자동 지급] 정산금은 인앱 잔액 적립이 아니라 '판매자 등록계좌로 직접 지급'된다. 그 지급 기록(원장).
-        //   status: paid(지급처리) | failed. auto=1이면 정산예정일 도래로 자동지급. items=포함 주문 상세, orderIds=정산된 주문 id들.
+        // 예전 정산 지급 기록(2026-12-29 기능 종료, 기록만 보관)
         db.run(`CREATE TABLE IF NOT EXISTS payouts (id INTEGER PRIMARY KEY AUTOINCREMENT, seller TEXT, amount INTEGER, bank TEXT, account TEXT, accountHolder TEXT, salesTotal INTEGER, payFee INTEGER, month TEXT, items TEXT, orderIds TEXT, status TEXT DEFAULT 'paid', auto INTEGER DEFAULT 0, date TEXT, rawDate TEXT, paid_at TEXT)`, () => {});
         // 🏦 [펌뱅킹/오픈뱅킹] 실 이체 추적: provider(mock|openbanking|firmbanking), transfer_ref(은행 거래고유번호), fail_reason.
         //   status 의미 — manual/paid(기록·완료) | requested(이체요청 전송) | failed(이체실패, 재시도 가능).
@@ -1150,11 +1177,8 @@ function initTables() {
             db.run(`INSERT OR IGNORE INTO settings (key, value) VALUES ('kicc_mail_host', 'smtp.gmail.com')`, () => {});
             db.run(`INSERT OR IGNORE INTO settings (key, value) VALUES ('kicc_mail_port', '465')`, () => {});
             db.run(`INSERT OR IGNORE INTO settings (key, value) VALUES ('kicc_mail_last_sent', '')`, () => {});     // 마지막 발송 시각(ISO)
-            // 💸 [정산 자동지급] 정산예정일 도래 시 판매자 등록계좌로 자동 지급할지 여부 — ⚠ 기본 OFF('0'). 관리자가 켜야 자동 집행.
-            db.run(`INSERT OR IGNORE INTO settings (key, value) VALUES ('auto_payout_enabled', '0')`, () => {});
             // 🏦 [펌뱅킹/오픈뱅킹] 실 계좌이체 공급자 — mock(기록만) | openbanking(금결원 오픈뱅킹) | firmbanking(은행 펌뱅킹). 기본 mock.
             //    ⚠ 인증키/시크릿(client_secret, 공동인증서, 이체비밀번호 등)은 settings 금지 — 반드시 환경변수로만 보관.
-            db.run(`INSERT OR IGNORE INTO settings (key, value) VALUES ('bank_provider', 'mock')`, () => {});
             // 💳 [허용 카드사] 결제·카드등록 가능한 카드사(쉼표구분 키워드). 기본 '신한'만. 비우면 전체 허용. (관리자 옵션)
             db.run(`INSERT OR IGNORE INTO settings (key, value) VALUES ('allowed_card_issuers', '신한')`, () => {});
             // ☁️ 클라우드 미러 백업 서비스 on/off — 기본 '0'(중지). 관리자 화면에서 켜고 끈다.
@@ -1171,7 +1195,7 @@ function initTables() {
             db.run(`UPDATE settings SET value='50' WHERE key='cloud_gb_price' AND value='25'`, () => {});   // 기존 기본값(25) → 50 상향(관리자 지정값은 25가 아니면 유지)
         });
 
-        // 🧾 전자세금계산서 이력 + 정산 기본 변수(모두 settings로 변경 가능): VAT율 10%, 결제수수료율 2.7%, SW 월사용료 10000원
+        // 예전 세금계산서 기록(2026-12-29 기능 종료, 기록만 보관)
         db.run(`CREATE TABLE IF NOT EXISTS tax_invoices (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             transactionId INTEGER,
@@ -1182,15 +1206,6 @@ function initTables() {
             invoiceType TEXT DEFAULT 'commission', batchMonth TEXT,
             payload TEXT, paxbillResponse TEXT, created_at TEXT, updated_at TEXT
         )`, () => {
-            db.run(`INSERT OR IGNORE INTO settings (key, value) VALUES ('tax_vat_rate', '10')`, () => {});
-            db.run(`INSERT OR IGNORE INTO settings (key, value) VALUES ('tax_fee_rate', '2.7')`, () => {});   // 💰 수수료율 2.7%(+VAT 10%=총 2.97%)
-            db.run(`INSERT OR IGNORE INTO settings (key, value) VALUES ('tax_pay_fee_rate', '2.7')`, () => {});
-            db.run(`INSERT OR IGNORE INTO settings (key, value) VALUES ('tax_sw_fee', '10000')`, () => {});
-            // 💰 [정산] 제5조: Alpha K 거래 수수료 총 2.7%(VAT 별도) = 카드결제 2.4% + 거래 0.3%. 결제수수료=두 율의 합, 지급액=매출−결제수수료.
-            db.run(`INSERT OR IGNORE INTO settings (key, value) VALUES ('tax_card_fee_rate', '2.4')`, () => {});
-            db.run(`INSERT OR IGNORE INTO settings (key, value) VALUES ('tax_txn_fee_rate', '0.3')`, () => {});
-            db.run(`UPDATE settings SET value='0.3' WHERE key='tax_txn_fee_rate' AND value='0.6'`, () => {});   // 기존(3.0%) DB → 제5조 2.7% 마이그레이션
-            db.run(`INSERT OR IGNORE INTO settings (key, value) VALUES ('tax_supplier', '')`, () => {});   // 공급자(플랫폼) 정보 JSON — 마지막 입력값 자동 저장
         });
         // 🔐 로그인 세션(토큰) — 자금/민감 엔드포인트의 신원을 요청 본문이 아닌 서버 세션으로 판정
         db.run(`CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, name TEXT, created INTEGER)`, () => {
@@ -1359,20 +1374,16 @@ let KICC_MODE = 'test';       // test | live
 let KICC_MID = '';
 let KICC_OWN = false;   // 가맹점마다 자기 MID로 결제(기본 꺼짐)
 let KICC_API_BASE_CFG = '';
-let AUTO_PAYOUT_ENABLED = false;   // 💸 정산 자동지급 ON/OFF (기본 OFF)
-let BANK_PROVIDER = 'mock';        // 🏦 mock | openbanking | firmbanking
 let ALLOWED_CARD_ISSUERS = '신한'; // 💳 허용 카드사(쉼표). 빈 문자열이면 전체 허용.
 let KICC_DISPLAY_MODE = 'auto';    // 🪟 결제창 표시방식: auto | iframe | redirect | popup
 function loadPgMode() {
-    db.all(`SELECT key,value FROM settings WHERE key IN ('pg_mode','pg_provider','kicc_mode','kicc_mid','kicc_api_base','auto_payout_enabled','bank_provider','allowed_card_issuers','kicc_display_mode','kicc_own')`, [], (e, rows) => {
+    db.all(`SELECT key,value FROM settings WHERE key IN ('pg_mode','pg_provider','kicc_mode','kicc_mid','kicc_api_base','allowed_card_issuers','kicc_display_mode','kicc_own')`, [], (e, rows) => {
         const m = {}; (rows || []).forEach(r => m[r.key] = r.value);
         if (m.pg_mode) PG_MODE = String(m.pg_mode).trim() || 'mock';
         if (m.pg_provider) PG_PROVIDER = String(m.pg_provider).trim() || 'mock';
         if (m.kicc_mode) KICC_MODE = String(m.kicc_mode).trim() || 'test';
         KICC_MID = String(m.kicc_mid || '').trim(); KICC_OWN = m.kicc_own === '1';
         KICC_API_BASE_CFG = String(m.kicc_api_base || '').trim();
-        AUTO_PAYOUT_ENABLED = String(m.auto_payout_enabled || '0').trim() === '1';
-        if (m.bank_provider) BANK_PROVIDER = String(m.bank_provider).trim() || 'mock';
         if (m.allowed_card_issuers !== undefined) ALLOWED_CARD_ISSUERS = String(m.allowed_card_issuers || '').trim();
         if (m.kicc_display_mode) KICC_DISPLAY_MODE = String(m.kicc_display_mode).trim() || 'auto';
     });
@@ -1588,7 +1599,7 @@ app.post('/api/pg/prepare', (req, res) => {
     const deviceType = (String(req.body.deviceType || 'pc') === 'mobile') ? 'mobile' : 'pc';
     // orderId가 있으면 주문의 실제 금액/판매자/상태를 서버가 강제. 없으면 body.amount(정기결제 인증 등).
     const proceed = async (amount, seller, goodsName, test) => { try {
-        let acct = test || null; if (!acct && payMethodTypeCode !== '81') { if (KICC_OWN && !seller) return res.status(409).json({ error: '화면을 새로고침한 뒤 다시 결제해 주세요.' }); const w = await _ownAcct(seller); if (w.error) return res.status(409).json({ error: w.error }); acct = w.a; }
+        let acct = test || null; if (!acct && payMethodTypeCode !== '81') { if (_ownOn() && !seller) return res.status(409).json({ error: '화면을 새로고침한 뒤 다시 결제해 주세요.' }); const w = await _ownAcct(seller); if (w.error) return res.status(409).json({ error: w.error }); acct = w.a; }
         if (!(amount > 0) && payMethodTypeCode !== '81') return res.status(400).json({ error: '금액을 확인하세요.' });
         const now = new Date().toISOString(); const moid = _pgMoid(orderId);
         db.run(`INSERT INTO pg_payments (provider, mode, moid, orderId, buyer, seller, amount, status, pay_method, created_at, updated_at, own_mid, purpose) VALUES ('kicc', ?, ?, ?, ?, ?, ?, 'requested', 'card', ?, ?, ?, ?)`,
@@ -2084,25 +2095,25 @@ app.get('/api/pg/kicc/sim', (req, res) => {
     const okLabel = isBilling ? '이 카드 등록하기' : (amount.toLocaleString() + '원 결제하기');
     res.set('Content-Type', 'text/html; charset=utf-8').send(
         '<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-        + '<body style="font-family:system-ui,sans-serif;margin:0;background:#f1f5f9;min-height:100vh;">'
+        + '<body style="font-family:system-ui,sans-serif;margin:0;background:#0b0c0e;color:#e7e9ec;min-height:100vh;">'
         + '<div style="max-width:380px;margin:0 auto;padding:18px 16px 40px;">'
-        + '<div style="background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;border-radius:10px;padding:8px 12px;font-size:12px;font-weight:700;margin-bottom:14px;">🧪 시뮬레이터(TEST) — 실제 카드 청구 없음. 아무 숫자나 입력해도 됩니다.</div>'
-        + '<div style="background:#fff;border-radius:16px;padding:22px;box-shadow:0 12px 40px rgba(0,0,0,.1);">'
-        + '<div style="font-size:12px;color:#2563eb;font-weight:800;letter-spacing:1px;margin-bottom:4px;">KICC 결제창</div>'
+        + '<div style="background:#231f10;border:1px solid #4a3f16;color:#fcd34d;border-radius:10px;padding:8px 12px;font-size:12px;font-weight:700;margin-bottom:14px;">🧪 시뮬레이터(TEST) — 실제 카드 청구 없음. 아무 숫자나 입력해도 됩니다.</div>'
+        + '<div style="background:#15171b;border:1px solid #2a2e35;border-radius:16px;padding:22px;box-shadow:0 12px 40px rgba(0,0,0,.1);">'
+        + '<div style="font-size:12px;color:#c4e000;font-weight:800;letter-spacing:1px;margin-bottom:4px;">KICC 결제창</div>'
         + '<div style="font-size:18px;font-weight:900;margin-bottom:2px;">' + title + '</div>'
-        + '<div style="font-size:13px;color:#64748b;margin-bottom:' + (isBilling ? '4px' : '2px') + ';">' + esc(g) + '</div>'
+        + '<div style="font-size:13px;color:#94a3b8;margin-bottom:' + (isBilling ? '4px' : '2px') + ';">' + esc(g) + '</div>'
         + (isBilling
-            ? '<div style="font-size:13px;color:#475569;margin:6px 0 16px;">이 카드를 등록하면 다음부터 자동으로 결제됩니다.</div>'
+            ? '<div style="font-size:13px;color:#aeb5bd;margin:6px 0 16px;">이 카드를 등록하면 다음부터 자동으로 결제됩니다.</div>'
             : '<div style="font-size:28px;font-weight:900;margin:8px 0 16px;">' + amount.toLocaleString() + '<span style="font-size:15px;font-weight:700;">원</span></div>')
-        + '<label style="font-size:12px;font-weight:700;color:#475569;">카드번호</label>'
-        + '<input id="cn" inputmode="numeric" placeholder="0000 0000 0000 0000" style="width:100%;padding:12px;font-size:16px;border:1px solid #e2e8f0;border-radius:10px;margin:5px 0 12px;box-sizing:border-box;letter-spacing:1px;">'
+        + '<label style="font-size:12px;font-weight:700;color:#aeb5bd;">카드번호</label>'
+        + '<input id="cn" inputmode="numeric" placeholder="0000 0000 0000 0000" style="width:100%;padding:12px;font-size:16px;background:#101216;color:#e7e9ec;border:1px solid #2a2e35;border-radius:10px;margin:5px 0 12px;box-sizing:border-box;letter-spacing:1px;">'
         + '<div style="display:flex;gap:10px;">'
-        + '<div style="flex:1;"><label style="font-size:12px;font-weight:700;color:#475569;">유효기간(MM/YY)</label><input id="ex" inputmode="numeric" placeholder="MM/YY" style="width:100%;padding:12px;font-size:16px;border:1px solid #e2e8f0;border-radius:10px;margin-top:5px;box-sizing:border-box;"></div>'
-        + '<div style="flex:1;"><label style="font-size:12px;font-weight:700;color:#475569;">비밀번호 앞2자리</label><input id="pw" type="password" inputmode="numeric" maxlength="2" placeholder="••" style="width:100%;padding:12px;font-size:16px;border:1px solid #e2e8f0;border-radius:10px;margin-top:5px;box-sizing:border-box;"></div>'
+        + '<div style="flex:1;"><label style="font-size:12px;font-weight:700;color:#aeb5bd;">유효기간(MM/YY)</label><input id="ex" inputmode="numeric" placeholder="MM/YY" style="width:100%;padding:12px;font-size:16px;background:#101216;color:#e7e9ec;border:1px solid #2a2e35;border-radius:10px;margin-top:5px;box-sizing:border-box;"></div>'
+        + '<div style="flex:1;"><label style="font-size:12px;font-weight:700;color:#aeb5bd;">비밀번호 앞2자리</label><input id="pw" type="password" inputmode="numeric" maxlength="2" placeholder="••" style="width:100%;padding:12px;font-size:16px;background:#101216;color:#e7e9ec;border:1px solid #2a2e35;border-radius:10px;margin-top:5px;box-sizing:border-box;"></div>'
         + '</div>'
         + '<div id="err" style="color:#dc2626;font-size:12px;margin-top:8px;display:none;"></div>'
-        + '<button id="ok" style="width:100%;padding:14px;border:0;border-radius:10px;background:#2563eb;color:#fff;font-weight:800;font-size:15px;cursor:pointer;margin-top:16px;">' + okLabel + '</button>'
-        + '<button id="no" style="width:100%;padding:11px;border:0;border-radius:10px;background:transparent;color:#64748b;font-weight:700;cursor:pointer;margin-top:6px;">취소</button>'
+        + '<button id="ok" style="width:100%;padding:14px;border:0;border-radius:10px;background:#c4e000;color:#0b0d10;font-weight:800;font-size:15px;cursor:pointer;margin-top:16px;">' + okLabel + '</button>'
+        + '<button id="no" style="width:100%;padding:11px;border:0;border-radius:10px;background:transparent;color:#94a3b8;font-weight:700;cursor:pointer;margin-top:6px;">취소</button>'
         + '</div></div>'
         + '<script>'
         + 'var RET=' + JSON.stringify(ret) + ',MOID=' + JSON.stringify(moid) + ',AMT=' + JSON.stringify(String(amount)) + ',NO=' + JSON.stringify(noUrl) + ';'
@@ -2128,6 +2139,9 @@ app.post('/api/admin/pg/config', (req, res) => {
         return [k, s];
     });
     if (!entries.length) return res.status(400).json({ error: '변경할 항목이 없습니다.' });
+    const nx = Object.fromEntries(entries), gv = (k, d) => nx[k] !== undefined ? nx[k] : d;
+    if (nx.kicc_mode !== undefined && !['test', 'live', 'sim'].includes(nx.kicc_mode)) return res.status(400).json({ error: '결제 환경이 올바르지 않습니다.' });
+    if (gv('pg_provider', PG_PROVIDER) === 'kicc' && gv('kicc_mode', KICC_MODE) === 'live') { const m = gv('kicc_mid', KICC_MID); if (!m || m === 'T0022642' || /^SIM/i.test(m)) return res.status(400).json({ error: '실제 결제로 바꾸려면 KICC가 준 상용 MID가 필요합니다. 지금 값은 시험용입니다.' }); if (!_kiccLicenseKey()) return res.status(400).json({ error: '서버에 상용 시크릿 키(KICC_LICENSE_KEY)를 먼저 넣어 주세요.' }); }
     let n = 0; entries.forEach(([k, v]) => db.run(`INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, [k, v], () => {
         if (++n === entries.length) { loadPgMode(); setTimeout(() => res.json({ ok: true, pg_provider: PG_PROVIDER, kicc_mode: KICC_MODE, kicc_mid: KICC_MID, kicc_api_base: KICC_API_BASE_CFG, sim: _kiccIsSim(), allowed_card_issuers: ALLOWED_CARD_ISSUERS, kicc_display_mode: KICC_DISPLAY_MODE, display_mode_effective: _kiccDisplayModeEffective() }), 200); }
     }));
@@ -2136,79 +2150,10 @@ app.post('/api/admin/pg/config', (req, res) => {
 app.get('/api/pg/public-config', async (req, res) => {
     const me = requireUser(req, res); if (!me) return;
     const oid = Number(req.query.orderId) || 0; let direct = false;   // 이 주문이 가맹점 MID로 나가는지(저장 카드를 숨긴다)
-    if (oid && KICC_OWN) { try { const [o] = await _dbAll(`SELECT seller FROM product_orders WHERE id=? AND buyer=?`, [oid, me]); const w = o ? await _ownAcct(o.seller) : {}; direct = !!(w.a || w.error); } catch (_) {} }
-    res.json({ own: KICC_OWN && PG_PROVIDER === 'kicc', direct, provider: PG_PROVIDER, billingEnabled: PG_PROVIDER === 'kicc', sim: _kiccIsSim(), allowedIssuers: ALLOWED_CARD_ISSUERS, allowedLabel: _allowedIssuersLabel(), displayMode: _kiccDisplayModeEffective() });
+    if (oid && _ownOn()) { try { const [o] = await _dbAll(`SELECT seller FROM product_orders WHERE id=? AND buyer=?`, [oid, me]); const w = o ? await _ownAcct(o.seller) : {}; direct = !!(w.a || w.error); } catch (_) {} }
+    res.json({ own: _ownOn(), direct, provider: PG_PROVIDER, billingEnabled: PG_PROVIDER === 'kicc', sim: _kiccIsSim(), allowedIssuers: ALLOWED_CARD_ISSUERS, allowedLabel: _allowedIssuersLabel(), displayMode: _kiccDisplayModeEffective() });
 });
-// 💸 [관리자] 정산 자동지급 설정 — auto_payout_enabled(ON/OFF, 기본 OFF) + bank_provider(mock|openbanking|firmbanking).
-app.get('/api/admin/payout/config', (req, res) => {
-    if (!requireAdmin(req, res)) return;
-    res.json({ auto_payout_enabled: AUTO_PAYOUT_ENABLED, bank_provider: BANK_PROVIDER,
-        has_openbanking_key: !!(process.env.OPENBANKING_CLIENT_ID && process.env.OPENBANKING_CLIENT_SECRET),
-        has_firmbanking_key: !!process.env.FIRMBANKING_ENDPOINT,
-        // 🔎 안전장치 가동 여부(값이 아니라 '설정됨'만 노출) — 운영자가 오지급/중복이체 방어 상태를 화면에서 확인.
-        has_firmbanking_verify: !!process.env.FIRMBANKING_VERIFY_ENDPOINT,
-        has_firmbanking_status: !!process.env.FIRMBANKING_STATUS_ENDPOINT,
-        firm_max_amount: Math.round(Number(process.env.FIRMBANKING_MAX_AMOUNT || 0)),
-        firm_daily_limit: Math.round(Number(process.env.FIRMBANKING_DAILY_LIMIT || 0)) });
-});
-app.post('/api/admin/payout/config', (req, res) => {
-    if (!requireAdmin(req, res)) return;
-    const out = {};
-    if (req.body.auto_payout_enabled !== undefined) out.auto_payout_enabled = (req.body.auto_payout_enabled === true || String(req.body.auto_payout_enabled) === '1' || String(req.body.auto_payout_enabled) === 'true') ? '1' : '0';
-    if (req.body.bank_provider !== undefined) { const p = String(req.body.bank_provider).trim(); out.bank_provider = ['wallet', 'mock', 'openbanking', 'firmbanking'].includes(p) ? p : 'wallet'; }
-    const entries = Object.entries(out);
-    if (!entries.length) return res.status(400).json({ error: '변경할 항목이 없습니다.' });
-    let n = 0; entries.forEach(([k, v]) => db.run(`INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, [k, v], () => {
-        if (++n === entries.length) { loadPgMode(); setTimeout(() => res.json({ ok: true, auto_payout_enabled: AUTO_PAYOUT_ENABLED, bank_provider: BANK_PROVIDER }), 200); }
-    }));
-});
-// 💸 [관리자] 정산 지급 내역 조회 — 상태/월 필터. 실패분 재시도 대상 확인용.
-app.get('/api/admin/payouts', (req, res) => {
-    if (!requireAdmin(req, res)) return;
-    const status = String(req.query.status || '').trim();
-    let where = '1=1'; const params = [];
-    // status는 'failed' 또는 'failed,requested'처럼 쉼표 다중 지정 가능(실패+미확정을 한 화면에 모아 보기 위함).
-    const sts = status ? status.split(',').map(x => x.trim()).filter(Boolean) : [];
-    if (sts.length === 1) { where += ' AND status=?'; params.push(sts[0]); }
-    else if (sts.length > 1) { where += ` AND status IN (${sts.map(() => '?').join(',')})`; params.push(...sts); }
-    db.all(`SELECT * FROM payouts WHERE ${where} ORDER BY id DESC LIMIT 500`, params, (e, rows) => {
-        if (e) return res.status(500).json({ error: e.message });
-        res.json((rows || []).map(r => {
-            let items = []; try { items = JSON.parse(r.items || '[]'); } catch (_) {}
-            // 🏷 실패 유형코드 → 운영자용 라벨/안내/재시도 가능여부. (코드 없는 과거 기록은 재시도 허용)
-            const fi = r.fail_code ? _firmFailInfo(r.fail_code) : null;
-            return Object.assign({}, r, { itemsObj: items, failLabel: fi ? fi.label : null, failHint: fi ? fi.hint : null, retryable: fi ? fi.retry : true });
-        }));
-    });
-});
-// 💸 [관리자] 실패한 이체 재시도 — 에스크로 재차감 없이 이체만 재전송(멱등: 이미 paid면 스킵).
-app.post('/api/admin/payout/retry', (req, res) => {
-    if (!requireAdmin(req, res)) return;
-    const id = Number(req.body.id) || 0;
-    if (!id) return res.status(400).json({ error: 'payout id가 없습니다.' });
-    db.get(`SELECT * FROM payouts WHERE id=?`, [id], async (e, p) => {
-        if (e || !p) return res.status(404).json({ error: '지급 기록을 찾을 수 없습니다.' });
-        if (p.status === 'paid') return res.json({ ok: true, already: true, status: 'paid' });
-        // 🚧 재시도해도 결과가 같은 유형(계좌오류·예금주불일치·거래중지·설정/권한)과 '결과 불명'(중복이체 위험)은 막는다.
-        //    운영자가 계약처 거래조회로 실제 상태를 확인한 뒤에만 force:true로 강행할 수 있다.
-        const prevInfo = p.fail_code ? _firmFailInfo(p.fail_code) : null;
-        const force = (req.body.force === true || String(req.body.force) === 'true');
-        if (prevInfo && !prevInfo.retry && !force) {
-            return res.status(409).json({ error: '[' + prevInfo.label + '] 재시도로는 해결되지 않습니다. ' + prevInfo.hint, failCode: p.fail_code, failLabel: prevInfo.label, hint: prevInfo.hint, retryable: false });
-        }
-        if (BANK_PROVIDER === 'mock') { db.run(`UPDATE payouts SET status='paid', paid_at=?, fail_reason=NULL, fail_code=NULL WHERE id=?`, [new Date().toISOString(), id]); return res.json({ ok: true, status: 'paid', mock: true }); }
-        if (BANK_PROVIDER === 'wallet') { db.run(`UPDATE users SET balance = balance + ? WHERE name = ?`, [p.amount, p.seller]); db.run(`UPDATE payouts SET status='paid', paid_at=?, fail_reason=NULL, fail_code=NULL WHERE id=?`, [new Date().toISOString(), id]); return res.json({ ok: true, status: 'paid', wallet: true }); }
-        try {
-            const tr = await _bankTransfer({ bank: p.bank, account: p.account, holder: p.accountHolder, amount: p.amount, memo: 'Alpha K 정산 ' + (p.month || '') + ' 재시도', payoutId: id });
-            const st = tr.ok ? 'paid' : 'failed';
-            const fc = tr.ok ? null : (tr.code || 'UNKNOWN');
-            db.run(`UPDATE payouts SET status=?, transfer_ref=?, fail_reason=?, fail_code=?, paid_at=? WHERE id=?`, [st, tr.ref || p.transfer_ref || null, tr.ok ? null : (tr.error || '이체 실패'), fc, tr.ok ? new Date().toISOString() : null, id]);
-            const fi2 = fc ? _firmFailInfo(fc) : null;
-            res.json({ ok: tr.ok, status: st, error: tr.ok ? null : tr.error, failCode: fc, failLabel: fi2 ? fi2.label : null, hint: fi2 ? fi2.hint : null, retryable: fi2 ? fi2.retry : true });
-        } catch (ex) { const msg = String((ex && ex.message) || ex).slice(0, 200); db.run(`UPDATE payouts SET status='failed', fail_reason=?, fail_code='UNKNOWN' WHERE id=?`, [msg, id]); res.status(502).json({ ok: false, status: 'failed', error: msg, failCode: 'UNKNOWN', retryable: true }); }
-    });
-});
-// 💰 [에스크로] 자금이 귀속되는 Admin 계정(첫 관리자, 기본 hi840508). 구매 대금 보관·정산 지급의 주체.
+// 💰 [에스크로] 자금이 귀속되는 Admin 계정(첫 관리자, 기본 hi840508). 공용 MID로 받은 구매 대금을 보관한다.
 function _adminAccount() { const a = ADMIN_USERS.values().next().value; return a || 'hi840508'; }
 function requireAdmin(req, res) {
     const me = authUser(req);
@@ -2216,7 +2161,7 @@ function requireAdmin(req, res) {
     if (!isAdminName(me)) { res.status(403).json({ error: '관리자 권한이 필요합니다.' }); return null; }
     return me;
 }
-// 👥 영업 관리(매출/세금계산서) 공용 가드 — 관리자는 전체, 상점주(비관리자)는 '본인 상점(seller=me)'만 조회 가능.
+// 👥 영업 관리(매출) 공용 가드 — 관리자는 전체, 상점주(비관리자)는 '본인 상점(seller=me)'만 조회 가능.
 //   반환 {me, isAdmin}. 비관리자는 호출부에서 seller=me 스코프를 강제해야 한다(데이터 확대 금지).
 function reqAdminOrOwner(req, res) {
     const me = authUser(req);
@@ -2540,7 +2485,7 @@ app.post('/api/auth/logout', (req, res) => { revokeToken(req.headers['x-auth-tok
 app.post('/api/auth/register', (req, res) => {
     const { name, password, realname, bank, account, phone, email, shipping_address, business_type, privacy_agreed, terms_agreed } = req.body;
     const license_no = String(req.body.license_no || '').trim();   // 면허(자격) 번호 — 이미지 업로드 대체
-    // 🧾 세금계산서용 사업자 정보(선택 — 사업자는 발행 자동반영에 사용)
+    // 🧾 사업자 정보(선택)
     const biz_no = _digits(req.body.biz_no || ''), biz_company = String(req.body.biz_company || ''), biz_ceo = String(req.body.biz_ceo || ''),
           biz_addr = String(req.body.biz_addr || ''), biz_industry = String(req.body.biz_industry || ''), biz_item = String(req.body.biz_item || ''),
           tax_email = String(req.body.tax_email || email || '');
@@ -2690,7 +2635,7 @@ function _buildMemberPdf(u, cb){
                 ['사업자등록번호', u.biz_no||'-'], ['상호', u.biz_company||'-'], ['대표자명', u.biz_ceo||'-'],
                 ['사업장 주소', u.biz_addr||u.shipping_address||'-'], ['업태', u.biz_industry||'-'], ['종목', u.biz_item||'-'],
                 ['연락처', u.phone||'-'], ['이메일', u.email||'-'],
-                ['정산 은행', u.bank||'-'], ['정산 계좌', u.account||'-'],
+                ['은행', u.bank||'-'], ['계좌', u.account||'-'],
                 ['가입일시', u.created_at ? new Date(u.created_at).toLocaleString('ko-KR') : '-'],
                 ['현재 MID', u.mid || '(미발급 — 심사 대기)'],
             ];
@@ -2731,12 +2676,13 @@ app.post('/api/admin/set-mid', (req, res) => {
     const mid = String(req.body.mid||'').trim();
     if(!name) return res.status(400).json({ error:'회원명 누락' });
     if(mid && !/^[A-Za-z0-9_\-]{3,40}$/.test(mid)) return res.status(400).json({ error:'MID 형식 오류(영문·숫자·_-, 3~40자).' });
+    db.get(`SELECT name FROM users WHERE mid=? AND name<>?`, [mid && mid !== 'LEGACY' ? mid : '-', name], (de, dup) => { if (dup) return res.status(409).json({ error:'다른 회원이 이미 쓰는 MID입니다.' });
     db.run(`UPDATE users SET mid=?, mid_issued_at=?, approval_status='approved' WHERE name=?`, [mid||null, mid?new Date().toISOString():null, name], function(err){
         if(!err && mid && mid !== 'LEGACY') _dropRrn(name);   // 가맹 가입이 끝나면 주민등록번호를 지운다
         if(err) return res.status(500).json({ error: err.message });
         if(this.changes===0) return res.status(404).json({ error:'회원을 찾을 수 없음' });
         res.json({ success:true, name, mid: mid||'' });
-    });
+    }); });
 });
 // 📄 Admin: 회원 심사 PDF 다운로드(헤더 인증 — 클라이언트 fetch→blob)
 app.get('/api/admin/member-pdf/:name', (req, res) => {
@@ -2872,7 +2818,7 @@ app.post('/api/merchant/app', (req, res) => {
             [me, status, JSON.stringify(o), ok ? '' : (a && a.note) || '', ok ? now : (a && a.consent_at) || null, ok ? MERCHANT_CONSENT_VER : (a && a.consent_ver) || null, ok ? now : (a && a.submitted_at) || null, now, JSON.stringify(hist.slice(-50)), enc], (e2) => {
             if (e2) return res.status(500).json({ error: e2.message });
             if (!ok) return res.status(submit ? 422 : 200).json({ success: !submit, status, errors, error: submit ? '빠졌거나 잘못된 항목이 있습니다.' : undefined });
-            // 세금계산서용 사업자 정보는 비어 있던 칸만 채운다
+            // 사업자 정보는 비어 있던 칸만 채운다
             const fill = (c) => `${c}=CASE WHEN IFNULL(${c},'')='' THEN ? ELSE ${c} END`;
             db.run(`UPDATE users SET review_mailed=0, ${['biz_no','biz_company','biz_ceo','biz_addr','biz_industry','biz_item'].map(fill).join(', ')} WHERE name=?`,
                 [o.biz_no, o.company, o.ceo, [o.addr, o.addr_detail].filter(Boolean).join(' '), o.industry, o.item, me], (e3) => e3 ? res.status(500).json({ error: e3.message }) : res.json({ success: true, status, errors: {} }));
@@ -3042,8 +2988,8 @@ function _kiccCfg(cb){
 }
 function _kiccCfgMissing(c){ const a = []; if (!nodemailer) a.push('서버에 메일 기능이 없습니다.'); if (!_mailOk(c.from) || !c.pass) a.push('보내는 메일 주소와 앱 비밀번호'); if (!c.to.length || !c.to.every(_mailOk)) a.push('받는 메일 주소');
     if (c.ppt) { KICC_SLOTS.filter(s => s[3] && !_shotPath(s[0])).forEach(s => a.push('화면 그림: ' + s[1])); if (!c.testId || !c.testPw) a.push('심사용 로그인 아이디와 비밀번호'); } return a; }
-function _kiccTargets(names, cb){
-    db.all(`SELECT m.user FROM merchant_apps m JOIN users u ON u.name=m.user WHERE m.status IN ('submitted','filing','filed') AND IFNULL(u.mid,'') IN ('','LEGACY') AND IFNULL(u.approval_status,'approved')!='rejected' ORDER BY m.submitted_at`, [], (e, rows) => {
+function _kiccTargets(names, cb, any){   // any: 내려받기용. MID를 받은 가맹점도 포함
+    db.all(`SELECT m.user FROM merchant_apps m JOIN users u ON u.name=m.user WHERE m.status IN ('submitted','filing','filed') ${any ? '' : "AND IFNULL(u.mid,'') IN ('','LEGACY') "}AND IFNULL(u.approval_status,'approved')!='rejected' ORDER BY m.submitted_at`, [], (e, rows) => {
         if (e) return cb(e); const want = (rows || []).map(r => r.user).filter(n => !names || names.includes(n)), out = [];
         const next = () => { const n = want[out.length]; if (!n) return cb(null, out); _merchantRow(n, (e2, u, a) => { if (e2 || !a) return cb(e2 || new Error('신청이 없습니다.'));
             db.get(`SELECT id, name FROM stores WHERE owner=? AND IFNULL(status,'active')='active' ORDER BY id LIMIT 1`, [n], (e3, st) => { if (e3) return cb(e3); const v = _merchantView(u, a), p = _docLocalPath(u.biz_doc);
@@ -3052,9 +2998,9 @@ function _kiccTargets(names, cb){
         next(); });
 }
 const _fname = (s) => String(s || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 60) || '가맹점';
-function _kiccMerchantFiles(m, cfg, shots, used){
+function _kiccMerchantFiles(m, cfg, shots, used, dir){
     let n = _fname(m.data.company); if (used.has(n)) n = _fname(n + '_' + m.user); used.add(n); m.bizBuf = m.bizPath ? fs.readFileSync(m.bizPath) : null;
-    const f = [{ name:`KICC심사요청서_${n}.xlsx`, buf:_kiccReviewXlsx(m, cfg) }]; if (cfg.ppt) f.push({ name:`${n}_결제경로.pptx`, buf:_kiccPathPptx(m, cfg, shots) }); if (m.bizBuf) f.push({ name:`사업자등록증_${n}${m.bizExt}`, buf:m.bizBuf }); m.bizBuf = null; return f;
+    const f = [{ name:`KICC심사요청서_${n}.xlsx`, buf:_kiccReviewXlsx(m, cfg) }]; if (cfg.ppt) f.push({ name:`${n}_결제경로.pptx`, buf:_kiccPathPptx(m, cfg, shots) }); if (m.bizBuf) f.push({ name:`사업자등록증_${n}${m.bizExt}`, buf:m.bizBuf }); m.bizBuf = null; if (dir) f.forEach(x => { x.name = n + '/' + x.name; }); return f;
 }
 const _kiccSummaryFile = (list) => ({ name:`취합본_${KICC_SENDER}_${_yyyymmdd()}.xlsx`, buf:_kiccSummaryXlsx(list) });
 const _dbRun = (q, p) => new Promise((ok, no) => db.run(q, p || [], function (e) { e ? no(e) : ok(this); })), _dbAll = (q, p) => new Promise((ok, no) => db.all(q, p || [], (e, r) => e ? no(e) : ok(r || [])));
@@ -3088,19 +3034,20 @@ app.post('/api/admin/kicc-mark', async (req, res) => {
     const me = requireAdmin(req, res); if (!me) return; const u = (Array.isArray(req.body && req.body.users) ? req.body.users : []).map(String), to = req.body && req.body.to; if (!u.length || !['filed','submitted'].includes(to)) return res.status(400).json({ error:'가맹점을 골라 주세요.' }); if (_kiccBusy) return res.status(409).json({ error:'접수 메일을 보내는 중입니다.' });
     try { res.json({ success:true, done:await _kiccMark(u, to === 'filed' ? ['submitted','filing'] : ['filing','filed'], to, me, { manual:true }) }); } catch (e) { res.status(500).json({ error:e.message }); }
 });
-// mode: zip(내려받기) · test(보내는 주소로 시험) · send(KICC에 접수)
+// mode: sum(취합본 엑셀만) · zip(가맹점별 폴더로 모두, 한 곳이면 그 가맹점 것만) · test(보내는 주소로 시험) · send(KICC에 접수)
 app.post('/api/admin/kicc-file', (req, res) => {
     const me = requireAdmin(req, res); if (!me) return; const b = req.body || {}, mode = b.mode, names = (Array.isArray(b.users) ? b.users : []).map(String), shots = b.shots || {}; res.set('Cache-Control', 'no-store');
-    if (!['zip','test','send'].includes(mode) || !names.length) return res.status(400).json({ error:'가맹점을 골라 주세요.' }); if (names.length > 30) return res.status(400).json({ error:'한 번에 30곳까지 보낼 수 있습니다.' }); if (_kiccBusy) return res.status(409).json({ error:'다른 접수를 처리하는 중입니다. 잠시 뒤 다시 눌러 주세요.' }); _kiccBusy = true;
+    if (!['sum','zip','test','send'].includes(mode) || !names.length) return res.status(400).json({ error:'가맹점을 골라 주세요.' }); if (names.length > (mode === 'sum' ? 1000 : 30)) return res.status(400).json({ error:'한 번에 30곳까지 만들 수 있습니다.' }); if (_kiccBusy) return res.status(409).json({ error:'다른 접수를 처리하는 중입니다. 잠시 뒤 다시 눌러 주세요.' }); _kiccBusy = true;
     const end = (code, j) => { _kiccBusy = false; res.status(code).json(j); };
     _kiccCfg(cfg => _kiccTargets(names, async (e, list) => {
         try {
             if (e) return end(500, { error:e.message }); if (list.length !== names.length) return end(409, { error:'목록이 바뀌었습니다. 새로 고친 뒤 다시 골라 주세요.' });
+            if (mode === 'sum') { const f = _kiccSummaryFile(list); _kiccBusy = false; console.log('📮 KICC 취합본 내려받기', me, names.length + '곳'); return res.type('xlsx').send(f.buf); }
             if (mode !== 'zip') { const miss = _kiccCfgMissing(cfg).filter(x => mode === 'send' || /메일 주소|메일 기능/.test(x)); if (miss.length) return end(400, { error:'먼저 채워 주세요: ' + miss.join(', ') }); }
             if (mode === 'send') { const bad = list.find(m => m.issues.length || m.status !== 'submitted'); if (bad) return end(409, { error:bad.data.company + ': ' + (bad.issues[0] || '이미 접수했거나 확인이 필요한 신청입니다.') });
                 const ns = cfg.ppt && list.find(m => !shots[m.user] || !_imgInfo(Buffer.from(String(shots[m.user].footer || '').replace(/^data:[^,]*,/, ''), 'base64')) || !_imgInfo(Buffer.from(String(shots[m.user].store || '').replace(/^data:[^,]*,/, ''), 'base64'))); if (ns) return end(400, { error:ns.data.company + ': 상점 화면 그림을 만들지 못했습니다.' }); }
             const used = new Set(), groups = []; let g = null, size = 0;
-            for (const m of list) { const f = _kiccMerchantFiles(m, cfg, shots[m.user], used), z = f.reduce((a, x) => a + x.buf.length, 0); if (mode !== 'zip' && z > KICC_MAIL_MAX) return end(400, { error:m.data.company + ': 첨부가 너무 큽니다. 사업자등록증을 작은 파일로 바꿔 주세요.' }); if (!g || (mode !== 'zip' && size + z > KICC_MAIL_MAX)) { g = { list:[], files:[] }; groups.push(g); size = 0; } g.list.push(m); g.files.push(...f); size += z; await new Promise(r => setImmediate(r)); }
+            for (const m of list) { const f = _kiccMerchantFiles(m, cfg, shots[m.user], used, mode === 'zip' && list.length > 1), z = f.reduce((a, x) => a + x.buf.length, 0); if (mode !== 'zip' && z > KICC_MAIL_MAX) return end(400, { error:m.data.company + ': 첨부가 너무 큽니다. 사업자등록증을 작은 파일로 바꿔 주세요.' }); if (!g || (mode !== 'zip' && size + z > KICC_MAIL_MAX)) { g = { list:[], files:[] }; groups.push(g); size = 0; } g.list.push(m); g.files.push(...f); size += z; await new Promise(r => setImmediate(r)); }
             groups.forEach(x => x.files.unshift(_kiccSummaryFile(x.list)));
             if (mode === 'zip') { const buf = _zipFiles(groups[0].files); _kiccBusy = false; console.log('📮 KICC 서류 내려받기', me, names.length + '곳'); return res.type('application/zip').send(buf); }
             const tr = nodemailer.createTransport({ host:cfg.host, port:cfg.port, secure:cfg.port === 465, requireTLS:cfg.port !== 465 && !/^(127\.0\.0\.1|localhost)$/.test(cfg.host), auth:{ user:cfg.from, pass:cfg.pass }, connectionTimeout:20000, socketTimeout:120000 }), sent = [];
@@ -3121,7 +3068,7 @@ app.post('/api/admin/kicc-file', (req, res) => {
             }
             console.log('📮 KICC', mode === 'test' ? '시험 메일' : '접수', me, sent.length + '곳'); end(200, { success:true, sent, to: mode === 'test' ? cfg.from : cfg.to.join('; ') });
         } catch (x) { console.error('KICC 접수 오류:', x.message); if (!res.headersSent) end(500, { error:x.message }); else _kiccBusy = false; }
-    }));
+    }, mode === 'sum' || mode === 'zip'));
 });
 // ---- 상점 하단 사업자 정보: 신청을 제출하며 공개에 동의한 가맹점만
 const KICC_PUBLIC = ['submitted','filing','filed'];
@@ -3200,13 +3147,13 @@ async function _kiccMid(user, mid, by){
     const now = new Date().toISOString(), r = await _dbRun(`UPDATE users SET mid=?, mid_issued_at=?, approval_status='approved' WHERE name=? AND IFNULL(mid,'') IN ('','LEGACY') AND EXISTS (SELECT 1 FROM merchant_apps m WHERE m.user=users.name AND m.status='filed')`, [mid, now, user]); if (!r.changes) throw new Error('접수한 가맹점이 아니거나 이미 MID가 있습니다.');
     const [a] = await _dbAll(`SELECT history FROM merchant_apps WHERE user=?`, [user]), h = _parseJson(a && a.history, []); h.push({ at:now, by, status:'mid' }); await _dbRun(`UPDATE merchant_apps SET rrn_enc=NULL, history=?, updated_at=? WHERE user=?`, [JSON.stringify(h.slice(-50)), now, user]);
 }
-const _kiccBoardRows = () => _dbAll(`SELECT m.user, m.status, m.data, m.note, m.submitted_at, m.filed_at, m.updated_at, m.kicc, u.mid, u.mid_issued_at FROM merchant_apps m JOIN users u ON u.name=m.user WHERE m.status IN ('returned','submitted','filing','filed') AND IFNULL(u.approval_status,'approved')!='rejected'`);
+const _kiccBoardRows = () => _dbAll(`SELECT m.user, m.status, m.data, m.note, m.submitted_at, m.filed_at, m.updated_at, m.kicc, u.mid, u.mid_issued_at, (SELECT id FROM stores s WHERE s.owner=m.user AND IFNULL(s.status,'active')='active' ORDER BY id LIMIT 1) store FROM merchant_apps m JOIN users u ON u.name=m.user WHERE m.status IN ('returned','submitted','filing','filed') AND IFNULL(u.approval_status,'approved')!='rejected'`);
 app.get('/api/admin/kicc-board', async (req, res) => {
     if (!requireAdmin(req, res)) return; res.set('Cache-Control', 'no-store');
     try { const rows = await _kiccBoardRows(), cnt = async (q) => new Map((await _dbAll(q).catch(() => [])).map(r => [r.n, r.c])), app_ = await cnt(`SELECT userName n, COUNT(*) c FROM fcm_tokens GROUP BY userName`), web = await cnt(`SELECT userName n, COUNT(*) c FROM push_subs WHERE IFNULL(isApp,0)=0 GROUP BY userName`), [last] = await _dbAll(`SELECT value FROM settings WHERE key='kicc_reply_last'`), [dr] = await _dbAll(`SELECT COUNT(*) c FROM merchant_apps m JOIN users u ON u.name=m.user WHERE m.status='draft' AND IFNULL(u.mid,'') IN ('','LEGACY')`);
-        const own = KICC_OWN && PG_PROVIDER === 'kicc', okm = own ? new Set((await _dbAll(`SELECT mid, user FROM merchant_pay WHERE ok_mode=?`, [KICC_MODE])).map(x => x.mid + '|' + x.user)) : null;
+        const own = _ownOn(), okm = own ? new Set((await _dbAll(`SELECT mid, user FROM merchant_pay WHERE ok_mode=?`, [KICC_MODE])).map(x => x.mid + '|' + x.user)) : null;
         res.json({ own, today:_yyyymmdd(), draft:dr ? dr.c : 0, last:last ? _parseJson(last.value, null) : null, guides:{ personal:fs.existsSync(_guidePath('personal')), corp:fs.existsSync(_guidePath('corp')) },
-            rows:rows.map(a => { const d = _parseJson(a.data, {}), s = _kiccState(a, a.mid), k = s.k; return { user:a.user, company:d.company || a.user, kind:d.kind, biz_no:_bizFmt(d.biz_no), phone:_telFmt(d.agent_phone || d.ceo_phone), stage:s.stage, status:a.status, submitted_at:a.submitted_at, filed_at:a.filed_at, updated_at:a.updated_at, sent:s.sent, due:s.due, left:s.left, sms:k.sms || '', resms:k.resms || '', contract:k.contract || '', review:k.review || '', review_at:k.review_at || '', issued:!!k.issued, note:k.note || '', memo:k.memo || '', said_done:k.said_done || '', ask_resend:k.ask_resend || '', nudges:(k.nudges || []).slice(-5), returned:a.status === 'returned' ? a.note : '', mid:_hasMid(a.mid) ? a.mid : '', pay_wait:!!okm && _hasMid(a.mid) && !okm.has(a.mid + '|' + a.user), mid_at:a.mid_issued_at, reach:app_.has(a.user) || web.has(a.user) || APP_ONLINE.get(a.user) > 0 }; }) });
+            rows:rows.map(a => { const d = _parseJson(a.data, {}), s = _kiccState(a, a.mid), k = s.k; return { user:a.user, store:a.store || null, company:d.company || a.user, kind:d.kind, biz_no:_bizFmt(d.biz_no), phone:_telFmt(d.agent_phone || d.ceo_phone), stage:s.stage, status:a.status, submitted_at:a.submitted_at, filed_at:a.filed_at, updated_at:a.updated_at, sent:s.sent, due:s.due, left:s.left, sms:k.sms || '', resms:k.resms || '', contract:k.contract || '', review:k.review || '', review_at:k.review_at || '', issued:!!k.issued, note:k.note || '', memo:k.memo || '', said_done:k.said_done || '', ask_resend:k.ask_resend || '', nudges:(k.nudges || []).slice(-5), returned:a.status === 'returned' ? a.note : '', mid:_hasMid(a.mid) ? a.mid : '', pay_wait:!!okm && _hasMid(a.mid) && !okm.has(a.mid + '|' + a.user), mid_at:a.mid_issued_at, reach:app_.has(a.user) || web.has(a.user) || APP_ONLINE.get(a.user) > 0 }; }) });
     } catch (e) { res.status(500).json({ error:e.message }); }
 });
 app.post('/api/admin/kicc-progress', async (req, res) => {
@@ -3311,8 +3258,8 @@ async function _ownByMid(mid){
     return { user:a.user, mid:a.mid, ok_mode:a.ok_mode || '', src:a.src || '', key: a.src === 'common' ? _kiccLicenseKey() : (a.key_enc ? _openText(a.key_enc, 'mid:' + a.mid) : '') };
 }
 async function _ownAcct(seller){
-    if (!KICC_OWN || PG_PROVIDER !== 'kicc' || !seller) return { a:null };
-    const [u] = await _dbAll(`SELECT IFNULL(mid,'') mid FROM users WHERE name=?`, [seller]); if (!u || !_hasMid(u.mid)) return { a:null };   // MID가 없는 기존 상점은 공용 MID
+    if (!_ownOn() || !seller) return { a:null };
+    const [u] = await _dbAll(`SELECT IFNULL(mid,'') mid FROM users WHERE name=?`, [seller]); if (!u || !_hasMid(u.mid)) return _pgLive() && !isAdminName(seller) ? { error:'판매자가 아직 카드결제를 받을 수 없습니다. 판매자에게 문의해 주세요.' } : { a:null };   // 시험 환경에서만 공용 MID
     const a = await _ownByMid(u.mid); if (!a || a.user !== seller || a.ok_mode !== KICC_MODE) return { error:'판매자의 카드결제 준비가 아직 끝나지 않았습니다. 판매자에게 문의해 주세요.' };
     return { a };
 }
@@ -3364,15 +3311,92 @@ async function _ownTestDone(pay, out){
     await say(''); return { ok:true, test:true, msg:'승인과 취소를 확인했습니다. 이 가맹점은 자기 MID로 결제를 받을 수 있습니다.' };
 }
 const _ownTestFail = (pay, error) => pay.purpose === 'test' ? _dbRun(`UPDATE merchant_pay SET test_at=?, test_err=? WHERE mid=?`, [new Date().toISOString(), String(error).slice(0, 200), pay.own_mid]).catch(() => {}) : null;
+// ============================================================================================
+// 💳 [MID 한꺼번에 넣기] 엑셀이나 붙여 넣은 표에서 가맹점과 MID를 짝지어 미리 보여 주고, 고른 곳만 등록한다
+//   가맹점은 사업자번호 → 아이디 → 상호 순서로 찾는다. 하나로 정해지지 않으면 넣지 않는다.
+// ============================================================================================
+const _MID_RE = /^[A-Za-z0-9_\-]{3,40}$/;
+function _midGrid(b){
+    if (b.b64) { const buf = Buffer.from(String(b.b64).replace(/^data:[^,]*,/, ''), 'base64'); if (!buf.length || buf.length > 20 * 1024 * 1024) throw new Error('20MB 이하 엑셀 파일을 골라 주세요.');
+        return _readXlsx(buf).flatMap(s => s.rows.map((r, i) => r && { line:i + 1, sheet:s.name, c:Array.from(r, v => String(v == null ? '' : v).trim()), num:r.num || {} }).filter(Boolean)); }
+    const T = String(b.text || '').slice(0, 2e6).split(/\r?\n/), tab = T.some(x => x.includes('\t')), com = !tab && T.some(x => /[,;]/.test(x));
+    return T.map((x, i) => ({ line:i + 1, sheet:'', c:(tab ? x.split('\t') : com ? x.split(/[,;]/) : x.trim().split(/\s+/)).map(v => v.trim().replace(/^"(.*)"$/, '$1')), num:{} })).filter(r => r.c.some(Boolean));
+}
+function _midRows(b){
+    const P = { biz:/^사업자(등록)?번호/, id:/^(회원)?아이디|^회원(명|ID)|^ID$/, company:/^상호|^사업자명|^가맹점명|^업체명/, mid:/^MID|^가맹점(번호|코드|ID)|^상점(ID|아이디|번호|코드)/, key:/시크릿|SECRET|^키$/ }, N = v => String(v || '').replace(/\(.*?\)|\s/g, '').toUpperCase(), out = []; let c = null, sheet = null;
+    for (const r of _midGrid(b)) { if (r.sheet !== sheet) { sheet = r.sheet; c = null; }
+        const h = r.c.map(N), x = {}; for (const k in P) { const j = h.findIndex(v => P[k].test(v)); if (j >= 0) x[k] = j; } if (x.mid !== undefined && (x.biz !== undefined || x.id !== undefined || x.company !== undefined)) { c = x; continue; }
+        const o = { line:r.line, cells:r.c }, at = k => c && c[k] !== undefined ? String(r.c[c[k]] || '').trim() : '', bz = v => { const t = /^[\d.]+E\+?\d+$/i.test(v) ? String(Math.round(+v)) : v.replace(/\.0+$/, ''); return /^[\d\s-]+$/.test(t) && _digits(t).length === 10 ? _digits(t) : ''; };
+        if (c) { o.biz = bz(at('biz')); o.id = at('id'); o.company = at('company'); o.key = at('key'); o.raw = at('mid'); if (!o.raw) continue; const m = _kMid(o.raw, !!r.num[c.mid], _yyyymmdd()); if (m.issued || (!m.mid && !m.odd)) continue; o.mid = m.mid || ''; o.warn = m.warn || []; if (!o.mid && _MID_RE.test(o.raw)) { o.mid = o.raw; o.warn = ['MID 모양이 보통과 다릅니다. 맞는지 확인해 주세요.']; } if (!o.mid) o.bad = `“${o.raw.slice(0, 40)}”은 MID로 읽을 수 없습니다.`; }
+        else { const v = r.c.filter(Boolean); o.biz = v.map(bz).find(Boolean) || ''; const cand = v.filter(t => /^(?=.*\d)[A-Za-z0-9_\-]{6,40}$/.test(t) && !bz(t) && !/^01\d-?\d{3,4}-?\d{4}$/.test(t) && !/^20\d\d-?\d\d-?\d\d$/.test(t)); o.loose = v; o.cand = cand; o.warn = []; }
+        out.push(o); if (out.length > 2000) throw new Error('한 번에 2,000줄까지 읽을 수 있습니다.'); }
+    return out;
+}
+const _midPlans = new Map();
+app.get('/api/admin/mid-form', async (req, res) => {
+    if (!requireAdmin(req, res)) return; res.set('Cache-Control', 'no-store');
+    try { const rows = await _dbAll(`SELECT u.name, u.biz_no, u.biz_company, m.data FROM users u LEFT JOIN merchant_apps m ON m.user=u.name WHERE IFNULL(u.mid,'') IN ('','LEGACY') AND IFNULL(u.approval_status,'approved')!='rejected' AND (m.status IN ('submitted','filing','filed') OR (m.user IS NULL AND IFNULL(u.business_type,'individual')!='individual')) ORDER BY m.filed_at, u.name`), t = v => [v || '', 3];
+        const list = rows.filter(r => !isAdminName(r.name)).map(r => { const d = _parseJson(r.data, {}); return [t(r.name), t(d.company || r.biz_company), t(_bizFmt(d.biz_no || r.biz_no || '')), t(''), t('')]; });
+        res.type('xlsx').send(_xlsx([{ name:'MID 입력', cols:[22,30,18,24,40], heights:[24], rows:[['아이디','상호','사업자번호','MID','시크릿 키(가맹점마다 다를 때만)'].map(v => [v, 4]), ...(list.length ? list : [[t(''), t(''), t(''), t(''), t('')]])] }])); } catch (e) { res.status(500).json({ error:e.message }); }
+});
+app.post('/api/admin/mid-read', async (req, res) => {
+    const me = requireAdmin(req, res); if (!me) return; res.set('Cache-Control', 'no-store'); let rows; try { rows = _midRows(req.body || {}); } catch (e) { return res.status(400).json({ error:/엑셀|암호|파일|2,000줄/.test(e.message) ? e.message : '파일을 읽지 못했습니다. 엑셀에서 연 뒤 .xlsx로 다시 저장해 올려 주세요.' }); }
+    if (!rows.length) return res.status(400).json({ error:'MID가 적힌 줄을 찾지 못했습니다. 사업자번호(또는 아이디, 상호)와 MID를 함께 넣어 주세요.' });
+    try { const U = (await _dbAll(`SELECT u.name, IFNULL(u.mid,'') mid, IFNULL(u.approval_status,'approved') ap, u.biz_no, u.biz_company, u.realname, IFNULL(u.business_type,'individual') bt, m.status, m.data, m.kicc, m.filed_at FROM users u LEFT JOIN merchant_apps m ON m.user=u.name`)).map(u => { const d = _parseJson(u.data, {}); return { ...u, biz:_digits(d.biz_no || u.biz_no || ''), company:d.company || u.biz_company || u.realname || u.name }; });
+        const cnt = new Map(); const find = (o) => { if (o.loose) { const t = o.loose.map(v => v.toLowerCase()); o.id = (U.find(u => t.includes(u.name.toLowerCase())) || {}).name || ''; o.company = o.loose.find(v => U.some(u => _coName(v) && _coName(u.company) === _coName(v))) || ''; const c = o.cand.filter(v => v !== o.id && _coName(v) !== _coName(o.company)); if (c.length === 1) o.mid = c[0]; else o.bad = c.length ? 'MID로 보이는 값이 둘 이상입니다. 첫 줄에 [사업자번호], [MID] 같은 머리글을 넣어 주세요.' : 'MID를 찾지 못했습니다.'; }
+            let L = o.biz ? U.filter(u => u.biz === o.biz) : []; const by = o.biz && L.length; if (!L.length && o.id) L = U.filter(u => u.name.toLowerCase() === o.id.toLowerCase()); if (!L.length && o.company && !(o.biz && o.biz.length === 10)) L = U.filter(u => _coName(u.company) === _coName(o.company)); if (L.length > 1 && o.id) { const x = L.filter(u => u.name.toLowerCase() === o.id.toLowerCase()); if (x.length) L = x; } if (L.length > 1 && o.company) { const x = L.filter(u => _coName(u.company) === _coName(o.company)); if (x.length) L = x; }
+            if (L.length > 1) o.bad = o.bad || '맞는 회원이 둘 이상입니다. 아이디를 함께 적어 주세요.'; if (!L.length) o.none = 1; o.u = L.length === 1 ? L[0] : null; if (o.u && by && o.company && _coName(o.u.company) !== _coName(o.company)) o.warn.push(`상호가 다릅니다. 표에는 “${o.company.slice(0, 40)}”로 적혀 있습니다.`); };
+        rows.forEach(o => { find(o); if (o.u && o.mid) cnt.set(o.mid, new Set([...(cnt.get(o.mid) || []), o.u.name])); });
+        const items = [], hold = [], none = [], save = {}, seen = new Map(); let same = 0;
+        for (const o of rows) { const line = o.line + '번째 줄'; if (o.none) { none.push({ line:o.line, text:[o.company || o.id || '', o.biz ? _bizFmt(o.biz) : ''].filter(Boolean).join(' ') || o.cells.filter(Boolean).slice(0, 3).join(' ').slice(0, 60), why:o.bad || '' }); continue; }
+            const u = o.u, base = { user:u && u.name, company:u ? u.company : line, biz_no:u ? _bizFmt(u.biz) : '', mid:o.mid || '', line:o.line }; if (o.bad) { hold.push({ ...base, why:o.bad }); continue; }
+            if (seen.has(u.name)) { if (seen.get(u.name) !== o.mid) { hold.push({ ...base, why:'같은 가맹점이 다른 MID로 두 번 적혀 있습니다.' }); const k = items.findIndex(x => x.user === u.name); if (k >= 0) { hold.push({ ...items[k], why:'같은 가맹점이 다른 MID로 두 번 적혀 있습니다.' }); items.splice(k, 1); delete save[u.name]; } } continue; } seen.set(u.name, o.mid);
+            if (u.mid === o.mid) { same++; continue; } if (_hasMid(u.mid)) { hold.push({ ...base, why:`이미 MID(${u.mid})가 있습니다. 바꾸려면 [영업 관리 ▸ 회원 정보]에서 고쳐 주세요.` }); continue; } if (cnt.get(o.mid).size > 1) { hold.push({ ...base, why:`MID ${o.mid}가 여러 가맹점에 적혀 있습니다.` }); continue; } if (U.some(x => x.mid === o.mid)) { hold.push({ ...base, why:`MID ${o.mid}는 다른 회원이 이미 쓰고 있습니다.` }); continue; }
+            if (u.ap === 'rejected') { hold.push({ ...base, why:'가입이 반려된 회원입니다.' }); continue; } if (isAdminName(u.name)) { hold.push({ ...base, why:'관리자 계정입니다.' }); continue; } if (o.key && !/^[\x21-\x7e]{8,200}$/.test(o.key)) { hold.push({ ...base, why:'시크릿 키를 확인해 주세요. 빈칸 없이 8자 이상입니다.' }); continue; }
+            const note = [], warn = [...o.warn]; if (['submitted','filing'].includes(u.status)) note.push('KICC에 접수한 것으로 함께 표시합니다.'); else if (u.status !== 'filed') warn.push(u.bt === 'individual' ? '사업자 회원이 아닙니다.' : '카드결제 신청서를 제출하지 않은 회원입니다.'); if (u.status === 'filed' && _kiccState({ status:'filed', kicc:u.kicc }, '').k.review === 'reject') warn.push('카드사 심사가 거절로 표시된 가맹점입니다.');
+            items.push({ ...base, note, warn, key:!!o.key }); save[u.name] = { mid:o.mid, key:o.key || '', st:u.status || '', was:u.mid }; }
+        const id = crypto.randomBytes(9).toString('hex'); for (const [k, v] of _midPlans) if (Date.now() - v.at > 36e5) _midPlans.delete(k); while (_midPlans.size > 4) _midPlans.delete(_midPlans.keys().next().value); _midPlans.set(id, { at:Date.now(), by:me, save });
+        res.json({ id, total:rows.length, same, items, hold, none:none.slice(0, 200), noneCount:none.length, common_key:!!_kiccLicenseKey() || _kiccIsSim(), kicc:PG_PROVIDER === 'kicc' });
+    } catch (e) { console.error('MID 읽기 오류:', e.message); res.status(500).json({ error:e.message }); }
+});
+app.post('/api/admin/mid-apply', async (req, res) => {
+    const me = requireAdmin(req, res); if (!me) return; const b = req.body || {}, p = _midPlans.get(String(b.id || '')); if (!p || p.by !== me) return res.status(409).json({ error:'읽은 지 오래됐습니다. 표를 다시 넣어 주세요.' }); const us = [...new Set((Array.isArray(b.users) ? b.users : []).map(String))].filter(u => p.save[u]); if (!us.length) return res.status(400).json({ error:'가맹점을 골라 주세요.' });
+    if (us.some(u => p.save[u].key) && !_rrnConnOk(req)) return res.status(400).json({ error:'시크릿 키는 https 주소로 접속했을 때만 저장할 수 있습니다.' }); _midPlans.delete(String(b.id)); const done = [], fail = [];
+    for (const u of us) { const o = p.save[u]; try {
+        const [n] = await _dbAll(`SELECT IFNULL(u.mid,'') mid, IFNULL(m.status,'') st FROM users u LEFT JOIN merchant_apps m ON m.user=u.name WHERE u.name=?`, [u]); if (!n || n.mid !== o.was || n.st !== o.st) throw new Error('그사이 내용이 바뀌었습니다. 다시 넣어 주세요.');
+        if (['submitted','filing'].includes(n.st)) await _kiccMark([u], ['submitted','filing'], 'filed', me, { manual:true, note:'MID 등록' });
+        if (['submitted','filing','filed'].includes(n.st)) await _kiccMid(u, o.mid, me);
+        else { if ((await _dbAll(`SELECT 1 FROM users WHERE mid=? AND name<>?`, [o.mid, u])).length) throw new Error('다른 회원이 이미 쓰는 MID입니다.'); const r = await _dbRun(`UPDATE users SET mid=?, mid_issued_at=?, approval_status='approved' WHERE name=? AND IFNULL(mid,'')=?`, [o.mid, new Date().toISOString(), u, o.was]); if (!r.changes) throw new Error('등록하지 못했습니다.'); _dropRrn(u); }
+        if (o.key) await _ownKeyPut(u, o.mid, o.key, me); done.push(u); } catch (e) { fail.push({ user:u, why:e.message }); } }
+    console.log('💳 MID 한꺼번에 등록', me, done.length + '곳, 실패 ' + fail.length); let open = null; if (b.common === true && done.length && PG_PROVIDER === 'kicc') { try { open = await _ownBulk(done, me); } catch (e) { open = { error:e.message }; } }
+    res.json({ success:true, done, fail, open });
+});
+// 시크릿 키 저장(가맹점 키 또는 공용 키). 바뀌면 시험 결제부터 다시
+const _ownKeyPut = (user, mid, key, by) => _dbRun(`INSERT INTO merchant_pay (mid,user,src,key_enc,updated_at,updated_by) VALUES (?,?,?,?,?,?) ON CONFLICT(mid) DO UPDATE SET user=excluded.user, src=excluded.src, key_enc=excluded.key_enc, updated_at=excluded.updated_at, updated_by=excluded.updated_by, ok_mode=NULL, ok_at=NULL, ok_by=NULL, test_at=NULL, test_err=NULL`, [mid, user, key ? 'own' : 'common', key ? _sealText(key, 'mid:' + mid) : null, new Date().toISOString(), by]);
+// 한꺼번에 확인: 키가 없는 곳에 공용 키를 넣고, 결제 없이 KICC 거래 등록만 해 보아 MID가 살아 있는지 본다.
+//   같은 공용 키로 시험 결제(승인·취소)를 통과한 가맹점이 한 곳이라도 있으면, 등록이 확인된 공용 키 가맹점을 함께 연다. 가맹점 키는 한 곳씩 시험 결제를 해야 한다.
+let _ownBulkOn = false;
+async function _ownBulk(users, by){
+    if (_ownBulkOn) throw new Error('다른 확인을 하고 있습니다. 잠시 뒤 다시 눌러 주세요.'); if (PG_PROVIDER !== 'kicc') throw new Error('지금은 KICC 결제를 쓰지 않습니다.'); if (!_kiccLicenseKey() && !_kiccIsSim()) throw new Error('서버에 공용 시크릿 키가 없습니다.'); _ownBulkOn = true;
+    try { const all = await _dbAll(`SELECT u.name, u.mid, p.user puser, p.src, p.ok_mode, p.key_enc IS NOT NULL haskey FROM users u LEFT JOIN merchant_pay p ON p.mid=u.mid WHERE IFNULL(u.mid,'') NOT IN ('','LEGACY')`), list = all.filter(r => (!users || users.includes(r.name)) && !(r.puser === r.name && r.ok_mode === KICC_MODE)).slice(0, 200), good = [], bad = []; let put = 0, own = 0;
+        for (const r of list) if (r.puser !== r.name || !(r.src === 'common' || r.haskey)) { await _ownKeyPut(r.name, r.mid, '', by); r.src = 'common'; put++; }
+        const q = list.slice(); await Promise.all(Array.from({ length:5 }, async () => { for (let r; (r = q.shift());) { const a = await _ownByMid(r.mid), x = await _pgKiccRegister({ shopOrderNo:_pgMoid(null), amount:1000, returnUrl:PG_PUBLIC_BASE + '/api/pg/kicc/return', goodsName:'MID 확인', deviceType:'pc', payMethodTypeCode:'00', acct:a }).catch(e => ({ ok:false, error:e.message }));
+            if (x.ok) { good.push(r); await _dbRun(`UPDATE merchant_pay SET test_err=NULL WHERE mid=?`, [r.mid]); } else { bad.push({ user:r.name, why:x.error }); await _dbRun(`UPDATE merchant_pay SET test_at=?, test_err=? WHERE mid=?`, [new Date().toISOString(), ('KICC 거래 등록 실패: ' + x.error).slice(0, 200), r.mid]); } } }));
+        const [k] = await _dbAll(`SELECT COUNT(*) c FROM merchant_pay p JOIN users u ON u.mid=p.mid AND u.name=p.user WHERE p.src='common' AND p.ok_mode=? AND IFNULL(p.ok_by,'') NOT LIKE 'auto:%'`, [KICC_MODE]), opened = [];
+        for (const r of good) { if (r.src !== 'common') { own++; continue; } if (!k.c) continue; await _dbRun(`UPDATE merchant_pay SET ok_mode=?, ok_at=?, ok_by=? WHERE mid=? AND src='common'`, [KICC_MODE, new Date().toISOString(), 'auto:' + by, r.mid]); opened.push(r.name); }
+        console.log('💳 MID 한꺼번에 확인', by, `등록 확인 ${good.length}, 실패 ${bad.length}, 연 곳 ${opened.length}`); return { checked:list.length, put, good:good.length, bad, opened, own, need_test:!k.c && good.some(r => r.src === 'common') };
+    } finally { _ownBulkOn = false; }
+}
+app.post('/api/admin/own-pay/bulk', async (req, res) => { const me = requireAdmin(req, res); if (!me) return; try { res.json({ success:true, ...await _ownBulk(null, me) }); } catch (e) { res.status(400).json({ error:e.message }); } });
 app.get('/api/admin/own-pay', async (req, res) => {
     if (!requireAdmin(req, res)) return; res.set('Cache-Control', 'no-store');
     try {
         const d = new Date(Date.now() + 9 * 3600e3), from = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) - 9 * 3600e3).toISOString();
-        const rows = await _dbAll(`SELECT u.name, u.mid, m.data, p.user puser, p.src, p.key_enc IS NOT NULL haskey, p.ok_mode, p.ok_at, p.test_at, p.test_err FROM users u LEFT JOIN merchant_apps m ON m.user=u.name LEFT JOIN merchant_pay p ON p.mid=u.mid WHERE IFNULL(u.mid,'') NOT IN ('','LEGACY') ORDER BY u.mid_issued_at DESC, u.name`);
+        const rows = await _dbAll(`SELECT u.name, u.mid, m.data, p.user puser, p.src, p.key_enc IS NOT NULL haskey, p.ok_mode, p.ok_at, p.ok_by, p.test_at, p.test_err FROM users u LEFT JOIN merchant_apps m ON m.user=u.name LEFT JOIN merchant_pay p ON p.mid=u.mid WHERE IFNULL(u.mid,'') NOT IN ('','LEGACY') ORDER BY u.mid_issued_at DESC, u.name`);
         const sum = new Map(); for (const x of await _dbAll(`SELECT own_mid, amount, cancels, status FROM pg_payments WHERE own_mid IS NOT NULL AND IFNULL(purpose,'')='' AND mode=? AND approved_at>=?`, [KICC_MODE, from])) { const g = sum.get(x.own_mid) || { n:0, sum:0, back:0 }; g.n++; g.sum += x.amount; g.back += x.status === 'canceled' ? x.amount : _parseJson(x.cancels, []).filter(c => c.st === 'done').reduce((s, c) => s + c.amount, 0); sum.set(x.own_mid, g); }
         const check = await _dbAll(`SELECT p.moid, p.orderId, p.buyer, p.seller, p.amount, p.status, p.cancels, p.own_mid, p.purpose, p.created_at, o.status ost FROM pg_payments p LEFT JOIN product_orders o ON o.id=p.orderId WHERE p.provider='kicc' AND (p.status='ambiguous' OR p.cancels LIKE '%"st":"wait"%' OR (p.status='canceled' AND p.approved_at IS NOT NULL AND p.tid=o.pg_tid AND o.status<>'refunded') OR (p.status='approved' AND p.orderId IS NULL AND IFNULL(p.purpose,'')='' AND p.approved_at < ?)) ORDER BY p.id DESC LIMIT 50`, [new Date(Date.now() - 6e5).toISOString()]);
-        res.json({ on:KICC_OWN, provider:PG_PROVIDER, mode:KICC_MODE, sim:_kiccIsSim(), common_key:!!_kiccLicenseKey(), month:d.getUTCMonth() + 1,
-            rows:rows.map(r => ({ user:r.name, company:_parseJson(r.data, {}).company || r.name, mid:r.mid, key:r.puser !== r.name ? '' : r.src === 'common' ? 'common' : r.haskey ? 'own' : '', ok:r.puser === r.name && r.ok_mode === KICC_MODE, ok_mode:r.ok_mode || '', ok_at:r.ok_at, test_at:r.test_at, test_err:r.test_err || '', month:sum.get(r.mid) || { n:0, sum:0, back:0 } })),
+        res.json({ on:_ownOn() || KICC_OWN, live:_pgLive(), provider:PG_PROVIDER, mode:KICC_MODE, sim:_kiccIsSim(), common_key:!!_kiccLicenseKey(), month:d.getUTCMonth() + 1,
+            rows:rows.map(r => ({ user:r.name, company:_parseJson(r.data, {}).company || r.name, mid:r.mid, key:r.puser !== r.name ? '' : r.src === 'common' ? 'common' : r.haskey ? 'own' : '', ok:r.puser === r.name && r.ok_mode === KICC_MODE, ok_mode:r.ok_mode || '', ok_at:r.ok_at, auto:/^auto:/.test(r.ok_by || ''), test_at:r.test_at, test_err:r.test_err || '', month:sum.get(r.mid) || { n:0, sum:0, back:0 } })),
             check:check.map(p => { const w = _parseJson(p.cancels, []).find(x => x.st === 'wait'); return { moid:p.moid, order:p.orderId, buyer:p.buyer, seller:p.seller, amount:w ? w.amount : p.amount, kind:p.status === 'ambiguous' ? 'pay' : w ? 'cancel' : p.status === 'approved' ? 'left' : 'gone', busy:!!(w && Date.now() - new Date(w.at) < 45000), test:p.purpose === 'test', mid:p.own_mid || '', at:p.created_at }; }) });
     } catch (e) { res.status(500).json({ error:e.message }); }
 });
@@ -3384,7 +3408,7 @@ app.post('/api/admin/own-pay/key', async (req, res) => {
     const me = requireAdmin(req, res); if (!me) return; if (!_rrnConnOk(req)) return res.status(400).json({ error:'시크릿 키는 https 주소로 접속했을 때만 저장할 수 있습니다.' });
     const b = req.body || {}, user = String(b.user || ''), common = b.common === true, key = String(b.key || '').trim(); if (!common && !/^[\x21-\x7e]{8,200}$/.test(key)) return res.status(400).json({ error:'시크릿 키를 확인해 주세요. 빈칸 없이 8자 이상입니다.' }); if (common && !_kiccLicenseKey() && !_kiccIsSim()) return res.status(400).json({ error:'서버에 공용 시크릿 키가 없습니다.' });
     try { const [u] = await _dbAll(`SELECT IFNULL(mid,'') mid FROM users WHERE name=?`, [user]); if (!u || !_hasMid(u.mid)) return res.status(404).json({ error:'MID를 먼저 등록해 주세요.' });
-        await _dbRun(`INSERT INTO merchant_pay (mid,user,src,key_enc,updated_at,updated_by) VALUES (?,?,?,?,?,?) ON CONFLICT(mid) DO UPDATE SET user=excluded.user, src=excluded.src, key_enc=excluded.key_enc, updated_at=excluded.updated_at, updated_by=excluded.updated_by, ok_mode=NULL, ok_at=NULL, ok_by=NULL, test_at=NULL, test_err=NULL`, [u.mid, user, common ? 'common' : 'own', common ? null : _sealText(key, 'mid:' + u.mid), new Date().toISOString(), me]); res.json({ success:true });
+        await _ownKeyPut(user, u.mid, common ? '' : key, me); res.json({ success:true });
     } catch (e) { res.status(500).json({ error:e.message }); }
 });
 // 결과를 모르는 결제: 먼저 KICC에 조회하고, 조회로 알 수 없을 때만 관리자가 KICC 화면에서 본 대로 정한다
@@ -3402,12 +3426,15 @@ app.post('/api/admin/own-pay/check', async (req, res) => {
         await _dbRun(`UPDATE pg_payments SET status='approved', tid=?, approved_at=COALESCE(approved_at,?), updated_at=? WHERE moid=? AND status='ambiguous'`, [q.pgCno, now, now, p.moid]); const c = await _payCancel(p.moid, 'amb', p.amount, '결과 불명 결제 취소'); return c.ok ? res.json({ success:true, msg:'KICC에 결제가 남아 있어 취소했습니다.' }) : res.status(502).json({ error:c.error });
     } catch (e) { res.status(500).json({ error:e.message }); }
 });
+// 실제 결제면 스위치와 상관없이 가맹점 MID로만 나간다. 플랫폼(Admin) 자체 상품만 공용 MID를 쓴다
+const _pgLive = () => PG_PROVIDER === 'kicc' && KICC_MODE === 'live' && !_kiccIsSim();
+const _ownOn = () => PG_PROVIDER === 'kicc' && (KICC_OWN || _pgLive());
 // 💳 판매자(가맹점) MID 게이트 — 규제업종 판매자가 MID 미발급이면 결제 차단 메시지 반환(없으면 null)
 function _requireSellerMid(seller, cb){
     if (!seller) return cb(null);
     db.get(`SELECT business_type, IFNULL(mid,'') mid FROM users WHERE name=?`, [seller], (e, s) => {
         if (e || !s) return cb(null);
-        if (KICC_REG_TYPES.includes(s.business_type) && !s.mid) return cb('판매자(가맹점)의 KICC 심사·MID 발급이 아직 완료되지 않아 결제할 수 없습니다. 가맹점 승인 후 다시 시도해 주세요.');
+        if (KICC_REG_TYPES.includes(s.business_type) && !s.mid && !isAdminName(seller)) return cb('판매자(가맹점)의 KICC 심사·MID 발급이 아직 완료되지 않아 결제할 수 없습니다. 가맹점 승인 후 다시 시도해 주세요.');
         _ownAcct(seller).then(w => cb(w.error || null), () => cb('판매자의 결제 정보를 확인하지 못했습니다. 잠시 뒤 다시 시도해 주세요.'));
     });
 }
@@ -3419,7 +3446,7 @@ app.post('/api/user/update', (req, res) => {
     const target = me;
     // 비밀번호는 새로 입력했을 때만 변경(빈 값이면 유지) + 해시 저장
     const pw = req.body.password;
-    // 🧾 세금계산서용 사업자 정보 — 값이 오면 갱신, 없으면(undefined) 기존 유지(COALESCE)
+    // 🧾 사업자 정보 — 값이 오면 갱신, 없으면(undefined) 기존 유지(COALESCE)
     const bz = req.body, hasBz = (k) => (bz[k] !== undefined ? (k==='biz_no' ? _digits(bz[k]) : String(bz[k])) : null);
     const bizSet = `, biz_no = COALESCE(?, biz_no), biz_company = COALESCE(?, biz_company), biz_ceo = COALESCE(?, biz_ceo), biz_addr = COALESCE(?, biz_addr), biz_industry = COALESCE(?, biz_industry), biz_item = COALESCE(?, biz_item), tax_email = COALESCE(?, tax_email)`;
     const bizVals = [hasBz('biz_no'), hasBz('biz_company'), hasBz('biz_ceo'), hasBz('biz_addr'), hasBz('biz_industry'), hasBz('biz_item'), hasBz('tax_email')];
@@ -3934,7 +3961,7 @@ app.post('/api/account/withdraw', (req, res) => {
     db.get(`SELECT balance FROM users WHERE name = ?`, [me], (eb, urow) => {
         if (eb || !urow) return res.status(404).json({ error: '계정을 찾을 수 없습니다.' });
         const bal = Number(urow.balance) || 0;
-        if (bal > 0) return res.status(400).json({ error: '남은 잔액 ' + bal.toLocaleString() + '원을 먼저 출금(정산)한 뒤 탈퇴할 수 있습니다.', balance: bal, needWithdrawFunds: true });
+        if (bal > 0) return res.status(400).json({ error: '남은 잔액 ' + bal.toLocaleString() + '원을 먼저 출금한 뒤 탈퇴할 수 있습니다.', balance: bal, needWithdrawFunds: true });
         _doWithdrawAccount(me, res);
     });
 });
@@ -4007,7 +4034,7 @@ app.post('/api/admin/members/withdraw', (req, res) => {
 // ⛔ [폐지] 충전/입금 — 잔액 폐지로 종료.
 app.post('/api/deposit/request', (req, res) => res.status(410).json({ error: '충전/잔액 기능은 종료되었습니다. 카드로 결제해 주세요.' }));
 // ⛔ [폐지] 출금 신청 — 잔액 폐지로 종료. 판매 대금은 등록계좌로 자동 지급됩니다.
-app.post('/api/withdraw/request', (req, res) => res.status(410).json({ error: '출금 신청 기능은 종료되었습니다. 판매 대금은 등록계좌로 자동 지급됩니다.' }));
+app.post('/api/withdraw/request', (req, res) => res.status(410).json({ error: '출금 신청 기능은 종료되었습니다. 판매 대금은 KICC가 가맹점 계좌로 바로 입금합니다.' }));
 // ⛔ [폐지] 입출금 승인 목록 — 항상 빈 목록.
 app.get('/api/admin/actions', (req, res) => { if (!requireAdmin(req, res)) return; res.json({ deposits: [], withdrawals: [] }); });
 // ⛔ [폐지] 입출금 승인 — 잔액/입출금 종료로 비활성.
@@ -4040,7 +4067,7 @@ app.post('/api/admin/approve', (req, res) => {
     else { res.status(400).json({ error: '알 수 없는 승인 유형입니다.' }); }
 });
 
-// ⛔ [폐지] 회원 간 송금 — 정산 자동지급(등록계좌 직접) 전환에 따라 폐지됨.
+// ⛔ [폐지] 회원 간 송금 — 폐지됨.
 app.post('/api/transfer', (req, res) => {
     return res.status(410).json({ error: '회원 간 송금 기능은 종료되었습니다.' });
     // eslint-disable-next-line no-unreachable
@@ -4979,6 +5006,7 @@ function _defaultRxItems() {
     ];
 }
 app.post('/api/store/create', (req, res) => {
+    const me = requireUser(req, res); if (!me) return; if (!isAdminName(me) || !req.body.owner) req.body.owner = me;   // 주인은 로그인한 사람(관리자만 대신 개설)
     db.get(`SELECT id FROM stores WHERE name = ?`, [req.body.name], (err, row) => {
         if (row) return res.status(400).json({ error: "이미 존재하는 명칭의 상점입니다." });
       // 🏪 1계정 1상점 정책 — 관리자 제외. 이미 상점을 보유하면 추가 개설 불가.
@@ -4988,7 +5016,7 @@ app.post('/api/store/create', (req, res) => {
         }
         const category = req.body.category || 'general';
         const bizType = req.body.bizType === 'individual' ? 'individual' : 'business';
-        const bizNo = String(req.body.bizNo || '').replace(/\D/g, '');
+        const bizNo = bizType === 'individual' ? '' : String(req.body.bizNo || '').replace(/\D/g, '');   // 개인은 번호(주민등록번호)를 받지 않는다
         const storeId = 'STR_' + Date.now();
         // 🦷 기공소: 취급 품목/수가 시드(요청 body의 rxItems가 있으면 사용, 없으면 기본 시드)
         const isLab = (category === 'dental_lab');
@@ -5178,7 +5206,7 @@ app.get('/api/stores/showcase', (req, res) => {
     });
 });
 
-app.post('/api/store/close', (req, res) => { db.serialize(() => { db.run(`DELETE FROM products WHERE storeId = ? AND seller = ?`, [req.body.id, req.body.owner]); db.run(`DELETE FROM stores WHERE id = ? AND owner = ?`, [req.body.id, req.body.owner], () => res.json({ success: true })); }); });
+app.post('/api/store/close', (req, res) => { const me = requireUser(req, res); if (!me) return; req.body.owner = me; db.serialize(() => { db.run(`DELETE FROM products WHERE storeId = ? AND seller = ?`, [req.body.id, req.body.owner]); db.run(`DELETE FROM stores WHERE id = ? AND owner = ?`, [req.body.id, req.body.owner], () => res.json({ success: true })); }); });
 app.post('/api/admin/store/close', (req, res) => { 
     if(!requireAdmin(req,res)) return;
     db.serialize(() => { db.run(`DELETE FROM products WHERE storeId = ?`, [req.body.id]); db.run(`DELETE FROM stores WHERE id = ?`, [req.body.id], () => res.json({ success: true })); }); 
@@ -5599,7 +5627,7 @@ app.post('/api/order/status', (req, res) => {
         if (status === 'refunded') {
             // ★환불 수락★: 매출 취소 표시 + (에스크로 상점이면) Admin 보관금액을 구매자에게 반환. 중복환불·미결제환불·정산완료 차단.
             if (ord.status === 'refunded') return res.status(400).json({ error: '이미 환불 처리된 주문입니다.' });
-            if (ord.settled) return res.status(400).json({ error: '이미 정산 완료된 주문은 환불할 수 없습니다.' });
+            if (ord.settled) return res.status(400).json({ error: '이미 마감된 주문은 환불할 수 없습니다.' });
             if (ord.status === 'confirmed') return res.status(400).json({ error: '구매확정된 주문은 환불할 수 없습니다.' });
             if (!['approved', 'shipping', 'delivered', 'refund_requested'].includes(ord.status)) return res.status(400).json({ error: '배송 완료 전(구매확정 전) 주문만 환불할 수 있습니다.' });
             const hold = ord.escrow_held || 0;
@@ -5612,7 +5640,7 @@ app.post('/api/order/status', (req, res) => {
             const _markTx = () => {
                 if (ord.txId) {
                     db.get(`SELECT * FROM transactions WHERE id = ?`, [ord.txId], (e3, otx) => {
-                        db.run(`UPDATE transactions SET refunded = 1 WHERE id = ?`, [ord.txId]);   // 매출 취소(구매내역·정산에서 제외)
+                        db.run(`UPDATE transactions SET refunded = 1 WHERE id = ?`, [ord.txId]);   // 매출 취소
                         if (otx) {
                             const now = new Date().toLocaleString('ko-KR'); const rawDate = new Date().toISOString();
                             db.run(`INSERT INTO transactions (buyer, seller, productId, productName, amount, purchaseType, rawDate, date, refunded) VALUES (?, ?, ?, ?, ?, 'refund', ?, ?, 1)`,
@@ -5662,8 +5690,8 @@ app.post('/api/order/confirm', (req, res) => {
         if (ord.status === 'confirmed') return res.json({ success: true, message: '이미 구매확정됨' });
         if (!['delivered', 'shipping', 'approved'].includes(ord.status)) return res.status(400).json({ error: '배송/승인 상태의 주문만 구매확정할 수 있습니다.' });
         const now = new Date();
-        const month = _kstMonth();   // YYYY-MM (정산 귀속월, KST 기준)
-        db.run(`UPDATE product_orders SET status = 'confirmed', confirmed_at = ?, settle_month = ? WHERE id = ?`, [now.toISOString(), month, orderId], () => { _notifyOrderStatus(ord.buyer, ord.seller, orderId, 'confirmed', '🎉 [구매 확정] 구매가 확정되었습니다. (정산 대기) 이 대화방은 종료됩니다.'); _closeOrderRoom(orderId, ord.buyer, ord.seller); res.json({ success: true }); });
+        const month = _kstMonth();   // YYYY-MM (KST 기준)
+        db.run(`UPDATE product_orders SET status = 'confirmed', confirmed_at = ?, settle_month = ? WHERE id = ?`, [now.toISOString(), month, orderId], () => { _notifyOrderStatus(ord.buyer, ord.seller, orderId, 'confirmed', '🎉 [구매 확정] 구매가 확정되었습니다. 이 대화방은 종료됩니다.'); _closeOrderRoom(orderId, ord.buyer, ord.seller); res.json({ success: true }); });
     });
 });
 
@@ -5713,9 +5741,9 @@ app.post('/api/order/refund-request', (req, res) => {
     db.get(`SELECT * FROM product_orders WHERE id = ?`, [orderId], (err, ord) => {
         if (err || !ord) return res.status(404).json({ error: '주문을 찾을 수 없음' });
         if (ord.buyer !== buyer) return res.status(403).json({ error: '본인 주문만 환불 요청할 수 있습니다.' });
-        if (ord.settled) return res.status(400).json({ error: '정산 완료된 주문은 환불 요청할 수 없습니다.' });
+        if (ord.settled) return res.status(400).json({ error: '이미 마감된 주문은 환불을 요청할 수 없습니다.' });
         // 결제(에스크로 보관) 후 정산 전까지는 구매확정 상태여도 환불 요청 가능 — 판매자가 승인하면 보관금 반환.
-        if (!['approved', 'shipping', 'delivered', 'confirmed'].includes(ord.status)) return res.status(400).json({ error: '결제 완료 후 정산 전 주문만 환불 요청할 수 있습니다.' });
+        if (!['approved', 'shipping', 'delivered', 'confirmed'].includes(ord.status)) return res.status(400).json({ error: '결제가 끝난 주문만 환불을 요청할 수 있습니다.' });
         db.run(`UPDATE product_orders SET status = 'refund_requested', memo = COALESCE(memo,'') || ? WHERE id = ?`, ['\n[환불요청] ' + (reason || ''), orderId], () => { _notifyOrderStatus(ord.buyer, ord.seller, orderId, 'refund_requested', '↩️ [환불 요청] 구매자가 환불을 요청했습니다. 판매자 승인 시 환불됩니다.' + (reason ? ' 사유: ' + reason : '')); res.json({ success: true }); });
     });
 });
@@ -5831,63 +5859,21 @@ function _businessDaysAgoISO(n) {
     while (cnt < n) { d.setDate(d.getDate() - 1); const w = d.getDay(); if (w !== 0 && w !== 6) cnt++; }
     return d.toISOString();
 }
-// 📅 기준일(ISO) + n영업일 후 날짜(ISO). 주말 제외. 정산예정일 계산용(제4조 바 3영업일 / 마 5영업일).
-function _addBusinessDaysISO(baseISO, n) {
-    if (!baseISO) return null;
-    const d = new Date(baseISO); if (isNaN(d.getTime())) return null; let cnt = 0;
-    while (cnt < n) { d.setDate(d.getDate() + 1); const w = d.getDay(); if (w !== 0 && w !== 6) cnt++; }
-    return d.toISOString();
-}
-// 💰 정산예정일 = min(구매확정일+3영업일, 배송완료일+5영업일). 선도래일 반환(ISO). 둘 다 없으면 null.
-function _settleDueISO(confirmedAt, deliveredAt) {
-    const a = confirmedAt ? _addBusinessDaysISO(confirmedAt, 3) : null;
-    const b = deliveredAt ? _addBusinessDaysISO(deliveredAt, 5) : null;
-    if (a && b) return (a <= b) ? a : b;
-    return a || b || null;
-}
 // 💰 [에스크로] 제4조 마: 배송완료(delivered) 후 5영업일 경과 에스크로 주문을 자동 confirmed 처리(구매자 미확정 시).
-//  자금 이동 없음(정산 대기로 전환만). 1시간마다 실행 + 부팅 30초 후 1회.
+//  자금 이동 없음. 1시간마다 실행 + 부팅 30초 후 1회.
 function _autoConfirmSweep() {
     try {
         const cutoff = _businessDaysAgoISO(5);   // 제4조 마: 5영업일 경과
         db.all(`SELECT id, buyer, seller, delivered_at, own_mid FROM product_orders WHERE status='delivered' AND (escrow_held > 0 OR own_mid IS NOT NULL) AND settled = 0 AND delivered_at IS NOT NULL AND delivered_at <= ?`, [cutoff], (e, rows) => {
             if (e || !rows || !rows.length) return;
-            const now = new Date(); const month = _kstMonth();   // 정산 귀속월(KST 기준)
-            rows.forEach(r => db.run(`UPDATE product_orders SET status='confirmed', confirmed_at = ?, settle_month = ? WHERE id = ?`, [now.toISOString(), month, r.id], () => { _notifyOrderStatus(r.buyer, r.seller, r.id, 'confirmed', '🎉 [자동 완결] 상품서비스 제공 후 5영업일 경과로 자동 완결(구매확정) 처리되었습니다. ' + (r.own_mid ? '' : '완결 후 3영업일 이내에 수수료(2.7%)를 제외한 금액이 판매자에게 지급됩니다. ') + '이 대화방은 종료됩니다.'); _closeOrderRoom(r.id, r.buyer, r.seller); }));
+            const now = new Date(); const month = _kstMonth();
+            rows.forEach(r => db.run(`UPDATE product_orders SET status='confirmed', confirmed_at = ?, settle_month = ? WHERE id = ?`, [now.toISOString(), month, r.id], () => { _notifyOrderStatus(r.buyer, r.seller, r.id, 'confirmed', '🎉 [자동 완결] 상품서비스 제공 후 5영업일 경과로 자동 완결(구매확정) 처리되었습니다. 이 대화방은 종료됩니다.'); _closeOrderRoom(r.id, r.buyer, r.seller); }));
             console.log(`[에스크로] 자동 완결(구매확정) ${rows.length}건 (5영업일 경과)`);
         });
     } catch (_) {}
 }
 setTimeout(_autoConfirmSweep, 30 * 1000);
 setInterval(_autoConfirmSweep, 60 * 60 * 1000);
-
-// 💸 [정산 자동 지급] 정산예정일(제4조: 구매확정+3영업일 / 배송완료+5영업일 중 선도래)이 도래한 확정·미정산 주문을
-//   판매자 등록계좌로 자동 지급(_executeSettlement auto). 계좌 미등록 상점은 보류(에스크로 유지)하고 다음 주기에 재시도.
-function _autoPayoutSweep() {
-    try {
-        if (!AUTO_PAYOUT_ENABLED) return;   // 💸 기본 OFF — 관리자가 켜야 자동 집행(끄면 수동 정산만).
-        db.all(`SELECT id, seller, confirmed_at, delivered_at FROM product_orders WHERE status='confirmed' AND escrow_held>0 AND settled=0`, [], (e, rows) => {
-            if (e || !rows || !rows.length) return;
-            const nowMs = Date.now();
-            const dueBySeller = {};   // seller -> [orderId...]
-            rows.forEach(r => {
-                const dueISO = _settleDueISO(r.confirmed_at, r.delivered_at);
-                if (!dueISO) return;
-                if (new Date(dueISO).getTime() <= nowMs) { (dueBySeller[r.seller] = dueBySeller[r.seller] || []).push(r.id); }
-            });
-            const sellers = Object.keys(dueBySeller);
-            if (!sellers.length) return;
-            sellers.forEach(seller => {
-                _executeSettlement(seller, { orderIds: dueBySeller[seller], auto: true }, (err, out) => {
-                    if (err) { if (err.code !== 'ACCOUNT_MISSING') console.warn('[정산 자동지급 실패]', seller, err.message); else console.log('[정산 자동지급 보류] 계좌 미등록:', seller); return; }
-                    if (out && out.count) console.log(`[정산 자동지급] ${seller} ${out.count}건 ${out.payout.toLocaleString()}원 → 등록계좌`);
-                });
-            });
-        });
-    } catch (_) {}
-}
-setTimeout(_autoPayoutSweep, 45 * 1000);
-setInterval(_autoPayoutSweep, 60 * 60 * 1000);
 
 // 🚀 [v6] 단일 주문 조회 (orderId 기준; 채팅 카드 클릭 시 사용)
 app.get('/api/order/:orderId', (req, res) => {
@@ -6499,13 +6485,12 @@ app.get('/api/transactions/:name', async (req, res) => {
         const tfs = await new Promise(r => db.all(`SELECT * FROM transfers WHERE sender=? OR receiver=?`, [name, name], (e, rows) => r(rows||[])));
         const dps = await new Promise(r => db.all(`SELECT * FROM deposits WHERE user_name=?`, [name], (e, rows) => r(rows||[])));
         const wds = await new Promise(r => db.all(`SELECT * FROM withdrawals WHERE name=?`, [name], (e, rows) => r(rows||[])));
-        const pos = await new Promise(r => db.all(`SELECT * FROM payouts WHERE seller=? ORDER BY id DESC`, [name], (e, rows) => r(rows||[])));
 
         let history = [];
         txs.forEach(t => {
             const isBuyer = t.buyer === name;
             const escrowHeld = t.escrowHeld || 0;   // 💰 Admin 에스크로(통합관리) 판매 여부
-            // (에스크로 판매도 판매자 거래내역에 '판매' 행으로 표시 → 각 행에 매출/정산 상태 표기)
+            // (에스크로 판매도 판매자 거래내역에 '판매' 행으로 표시 → 각 행에 상태 표기)
             const refStatus = t.refund_status;
             const refundable = isBuyer && !t.refunded && refStatus !== 'pending'
                 && escrowHeld === 0   // 에스크로 구매는 주문(구매내역/채팅카드)에서 환불 요청 — 거래내역 환불 버튼 비활성
@@ -6534,31 +6519,19 @@ app.get('/api/transactions/:name', async (req, res) => {
                 refunded: !!t.refunded, refundable, refundStatus: refStatus, refundRequestId: t.refund_request_id,
                 storeName: t.storeName || null, storeId: t.p_storeId || null, fileNames: fileNames,
                 makeKind: t.make_kind || null, storeCategory: t.storeCategory || null,   // 🦷 기공: 신규제작/리메이크/리페어
-                isSeller: !isBuyer, escrowHeld: escrowHeld, settled: !!t.orderSettled, orderStatus: t.orderStatus || null,   // 💰 매출/정산 표기용
+                isSeller: !isBuyer, escrowHeld: escrowHeld, settled: !!t.orderSettled, orderStatus: t.orderStatus || null,   // 매출 표기용
                 refunded2: !!t.refunded,
-                // 🧾 거래처 표기명(세금계산서와 통일): 상대방 실명(상호) → 없으면 브랜드 → ID
+                // 🧾 거래처 표기명: 상대방 실명(상호) → 없으면 브랜드 → ID
                 counterpartyRealname: (isBuyer ? t.sellerRealname : t.buyerRealname) || null
             });
         });
         tfs.forEach(t => {
             let settle = null; try { if (t.memo) { const mo = JSON.parse(t.memo); if (mo && mo.kind === 'settlement') settle = mo; } } catch (_) {}
-            if (settle && t.receiver === name) {
-                // 💰 정산 입금 — 어떤 항목의 정산인지 상세(items)와 함께 하나의 기록으로 표시
-                history.push({ type: '정산 입금', date: t.date, rawDate: t.rawDate || t.date, amount: t.amount,
-                    seller: t.sender, sender: t.sender, receiver: t.receiver,
-                    settle: { month: settle.month || '', salesTotal: settle.salesTotal || 0, payFee: settle.payFee || 0, payout: settle.payout || t.amount, items: settle.items || [] } });
-            } else {
-                history.push({ type: t.sender === name ? '송금 (출금)' : '송금 (입금)', date: t.date, rawDate: t.rawDate || t.date, amount: t.amount, seller: t.receiver || t.sender, sender: t.sender, receiver: t.receiver });
-            }
+            if (settle) return;   // 예전 정산 기록은 보여 주지 않는다
+            history.push({ type: t.sender === name ? '송금 (출금)' : '송금 (입금)', date: t.date, rawDate: t.rawDate || t.date, amount: t.amount, seller: t.receiver || t.sender, sender: t.sender, receiver: t.receiver });
         });
         dps.forEach(d => history.push({ type: `입금 신청 (${d.status})`, date: d.date, rawDate: d.rawDate || d.date, amount: d.amount, seller: 'Alpha K(Root)' }));
         wds.forEach(w => history.push({ type: `출금 집행 완료`, date: w.date, rawDate: w.rawDate || w.date, amount: w.amount, seller: '지정 등록 계좌' }));
-        // 💸 정산 지급(등록계좌 직접 입금) — 어떤 항목의 정산인지 상세(items)와 함께 하나의 기록으로 표시
-        pos.forEach(p => { let items = []; try { items = JSON.parse(p.items || '[]'); } catch (_) {}
-            history.push({ type: '정산 지급', date: p.date, rawDate: p.rawDate || p.date, amount: p.amount,
-                seller: 'Alpha K(Root)', sender: 'Alpha K(Root)', receiver: name,
-                settle: { month: p.month || '', salesTotal: p.salesTotal || 0, payFee: p.payFee || 0, payout: p.amount || 0, items, bank: p.bank || '', account: p.account || '', auto: !!p.auto } }); });
-
         // 🚀 최신순 정렬 (rawDate 우선)
         history.sort((a,b) => {
             const da = new Date(a.rawDate || a.date).getTime() || 0;
@@ -6663,89 +6636,9 @@ app.post('/api/refund', (req, res) => {
     res.redirect(307, '/api/refund/request');
 });
 
-// ============================================================================================
-// 🧾 전자세금계산서 + 정산(배민식: Admin 단독 일괄) — 전자세금계산서 ASP 어댑터(기본 Mock, env로 live 전환)
-//  📌 사용 예정 ASP = 팍스빌(Paxbill, 2026-10-22 확정 — 어댑터 명칭과 일치). ⚠ 팍스빌 실 API 문서/테스트키 수령 후,
-//     그 규격(인증·요청/응답 포맷)에 맞춰 아래 _postToPaxbill 요청 바디/헤더/엔드포인트를 확정해야 함. 현재는 범용 REST(Bearer+X-Paxbill-Secret) 어댑터·MOCK.
-//  국세청 전송 API가 없으면 Mock으로 발행 기록만 남기고 프런트에서 PDF 출력. 계약 후 env 넣으면 live.
-// ============================================================================================
 function _digits(v){ return String(v == null ? '' : v).replace(/\D/g, ''); }
 function _n(v){ return Math.max(0, Math.round(Number(v) || 0)); }
-function _taxNow(){ return new Date().toISOString(); }
-function _isLivePaxbill(){ return String(process.env.PAXBILL_MODE||'').toLowerCase()==='live' && !!process.env.PAXBILL_API_BASE && !!process.env.PAXBILL_API_KEY; }
-function _paxbillStatus(){ return { mode: _isLivePaxbill()?'live':'mock', baseSet: !!process.env.PAXBILL_API_BASE, issuePath: process.env.PAXBILL_ISSUE_PATH||'/tax-invoices/issue-and-send', statusPath: process.env.PAXBILL_STATUS_PATH||'/tax-invoices/status' }; }
-async function _postToPaxbill(pathKey, payload){
-    const st = _paxbillStatus();
-    if (st.mode !== 'live') {
-        const id = 'MOCK-' + Date.now().toString(36).toUpperCase() + '-' + crypto.randomBytes(3).toString('hex').toUpperCase();
-        return { ok:true, mock:true, invoiceNo:id, issueStatus:'issued', ntsStatus:'nts_sent_mock', message:'테스트 모드: 실제 팍스빌/국세청 전송은 수행하지 않았습니다.' };
-    }
-    if (typeof fetch !== 'function') throw new Error('Node 18+ 또는 node-fetch 필요(fetch 없음)');
-    const path = pathKey === 'status' ? st.statusPath : st.issuePath;
-    const base = String(process.env.PAXBILL_API_BASE).replace(/\/$/, '');
-    const url = base + (path.startsWith('/') ? path : '/' + path);
-    const r = await fetch(url, { method:'POST', headers:{ 'Content-Type':'application/json', 'Accept':'application/json', 'Authorization':`Bearer ${process.env.PAXBILL_API_KEY}`, 'X-Paxbill-Secret':process.env.PAXBILL_SECRET||'' }, body: JSON.stringify(payload) });
-    const txt = await r.text(); let data; try { data = JSON.parse(txt); } catch(_) { data = { raw: txt }; }
-    if (!r.ok) throw new Error('팍스빌 API 오류: ' + ((data && (data.message||data.error||data.raw)) || ('HTTP ' + r.status)));
-    return Object.assign({ ok:true, mock:false }, data || {});
-}
-// 정산 변수 조회 — 수수료율 2.7% + VAT 10%(수수료의 10%=0.27%), 총 부담 2.97%.
-function _taxConfig(cb){
-    db.all(`SELECT key,value FROM settings WHERE key IN ('tax_fee_rate','tax_vat_rate','tax_card_fee_rate','tax_txn_fee_rate')`, [], (e, rows) => {
-        const m = {}; (rows||[]).forEach(r => m[r.key] = r.value);
-        let feeRate = parseFloat(m.tax_fee_rate);
-        if (isNaN(feeRate)) { const c = parseFloat(m.tax_card_fee_rate), t = parseFloat(m.tax_txn_fee_rate); feeRate = (isNaN(c)?0:c) + (isNaN(t)?0:t); if (!feeRate) feeRate = 2.7; }   // 하위호환
-        let vatRate = parseFloat(m.tax_vat_rate); if (isNaN(vatRate)) vatRate = 10;
-        cb({ feeRate, vatRate, payFeeRate: feeRate * (1 + vatRate/100),
-             cardFeeRate: feeRate, txnFeeRate: 0 });   // 하위호환 필드
-    });
-}
-// 매출 → 정산 내역. 수수료(공급가)=매출×2.7%(원단위 버림), VAT=수수료×10%(원단위 버림), 총수수료=수수료+VAT(≈2.97%), 지급액=매출−총수수료.
-//  예) 매출 10,000 → 수수료 270, VAT 27, 총 297, 지급 9,703.
-function _settleCalc(salesTotal, cfg){
-    salesTotal = _n(salesTotal);
-    let feeRate = parseFloat(cfg && cfg.feeRate); if (isNaN(feeRate)) feeRate = 2.7;
-    let vatRate = parseFloat(cfg && cfg.vatRate); if (isNaN(vatRate)) vatRate = 10;
-    const fee = Math.floor(salesTotal * feeRate / 100);   // 수수료(공급가) — 원단위 이하 버림
-    const vat = Math.floor(fee * vatRate / 100);          // VAT — 원단위 이하 버림
-    const payFee = fee + vat;                             // 총 수수료(=Admin 수입, ≈2.97%)
-    const payout = salesTotal - payFee;                   // 상점 지급액
-    return { salesTotal, fee, vat, payFee, feeRate, vatRate, payout,
-        // 하위호환(세금계산서: 공급가액=fee, 세액=vat)
-        cardFee: fee, txnFee: vat, commissionTotal: fee, feeSubtotal: fee, vatOnFees: vat, swFee: 0 };
-}
-const _salesWhere = `t.productId IS NOT NULL AND IFNULL(t.refunded,0)=0 AND t.purchaseType IS NOT NULL AND t.purchaseType NOT IN ('refund','signup_bonus')`;
 
-// 팍스빌 연동 모드(live/mock)
-app.get('/api/tax/config/status', (req, res) => { res.json(_paxbillStatus()); });
-// 정산 변수 조회/변경(Admin)
-app.get('/api/tax/config', (req, res) => { _taxConfig(cfg => res.json(cfg)); });
-app.post('/api/tax/config', (req, res) => {
-    if (!requireAdmin(req, res)) return;
-    const map = { tax_fee_rate: req.body.feeRate, tax_vat_rate: req.body.vatRate };
-    const entries = Object.entries(map).filter(([k, v]) => v != null && v !== '');
-    if (!entries.length) return _taxConfig(cfg => res.json({ success: true, config: cfg }));
-    let n = 0; entries.forEach(([k, v]) => db.run(`INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, [k, String(v)], () => { if (++n === entries.length) _taxConfig(cfg => res.json({ success: true, config: cfg })); }));
-});
-// 🏬 [상점 관리] Admin: 등록된 상점 목록/검색 + Admin 통합관리(admin_managed) 여부. 체크 시 해당 상점은 에스크로/정산 대상.
-app.get('/api/admin/stores', (req, res) => {
-    if (!requireAdmin(req, res)) return;
-    const q = String(req.query.q || '').trim();
-    let where = `1=1`; const params = [];
-    if (q) { where += ` AND (s.name LIKE ? OR s.owner LIKE ? OR IFNULL(s.bizNo,'') LIKE ?)`; const like = '%' + q + '%'; params.push(like, like, like); }
-    db.all(`SELECT s.id, s.name, s.owner, s.status, s.bizType, s.bizNo, IFNULL(s.admin_managed,0) admin_managed,
-                   (SELECT realname FROM users WHERE name = s.owner) ownerRealname,
-                   (SELECT COUNT(*) FROM products p WHERE p.storeId = s.id) productCount
-            FROM stores s WHERE ${where} ORDER BY s.admin_managed DESC, s.name ASC LIMIT 500`, params,
-        (err, rows) => err ? res.status(500).json({ error: err.message }) : res.json({ stores: rows || [] }));
-});
-app.post('/api/admin/store/manage', (req, res) => {
-    if (!requireAdmin(req, res)) return;
-    const { storeId, managed } = req.body || {};
-    if (!storeId) return res.status(400).json({ error: 'storeId 필요' });
-    db.run(`UPDATE stores SET admin_managed = ? WHERE id = ?`, [managed ? 1 : 0, storeId],
-        function(err) { if (err) return res.status(500).json({ error: err.message }); res.json({ success: true, storeId, managed: managed ? 1 : 0, changed: this.changes }); });
-});
 // 👑 [관리자] 전체 상품 주문(판매 상태) 조회 — 상태/검색 필터. 모든 상점의 주문을 상태와 함께.
 app.get('/api/admin/orders', (req, res) => {
     const sc = reqAdminOrOwner(req, res); if (!sc) return;
@@ -6779,11 +6672,11 @@ app.get('/api/admin/transactions', (req, res) => {
         (err, rows) => err ? res.status(500).json({ error: err.message }) : res.json({ transactions: rows || [] }));
 });
 // 👑 [관리자/상점주] 통합 매출 원장 — '전체 주문(판매 상태)'과 '전체 거래내역'을 하나로 합쳐,
-//   주문 1건 = 원장 1행(고유 주문#, 연결 거래#, 정산금액·이익금·잔여금 포함). 주문에 연결되지 않은 즉시결제/환불 거래도 별도 행으로 표시.
+//   주문 1건 = 원장 1행(고유 주문#, 연결 거래#). valid = 결제가 승인되어 남아 있는 거래이고, 합계는 valid만 더한다. 주문에 연결되지 않은 즉시결제/환불 거래도 별도 행으로 표시.
 //   검색: q(구매자·판매자·상품·상점), status(주문 상태), month(YYYY-MM), store(상점 id/명).
 app.get('/api/admin/ledger', (req, res) => {
     const sc = reqAdminOrOwner(req, res); if (!sc) return;
-    const status = String(req.query.status || '').trim();
+    const paidOnly = req.query.status === 'paid', status = paidOnly ? '' : String(req.query.status || '').trim();   // paid = 승인된 결제만
     const q = String(req.query.q || '').trim();
     const month = String(req.query.month || '').slice(0, 7);
     const store = String(req.query.store || '').trim();
@@ -6795,6 +6688,8 @@ app.get('/api/admin/ledger', (req, res) => {
     const _parseDate = (s) => {
         if (!s) return null;
         s = String(s).trim();
+        const kst = t => ({ ts: t, ym: new Date(t + 9 * 3600e3).toISOString().slice(0, 7) });
+        if (/^\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(s)) { const t = Date.parse(s); if (!isNaN(t)) return kst(t); }
         let m = s.match(/(\d{4})[.\-/\s]+(\d{1,2})[.\-/\s]+(\d{1,2})(?:[.\sT]+(?:(AM|PM|오전|오후)\s*)?(\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
         if (!m) { const d = new Date(s); return isNaN(d) ? null : { ts: d.getTime(), ym: s.slice(0, 7) }; }
         let [, y, mo, da, ap, hh, mi, ss] = m;
@@ -6802,9 +6697,9 @@ app.get('/api/admin/ledger', (req, res) => {
         if ((ap === 'PM' || ap === '오후') && hh < 12) hh += 12;
         if ((ap === 'AM' || ap === '오전') && hh === 12) hh = 0;
         const d = new Date(y, mo - 1, da, hh, mi, ss);
-        return { ts: d.getTime(), ym: y + '-' + String(mo).padStart(2, '0') };
+        return hh || mi || ss ? kst(d.getTime()) : { ts: d.getTime(), ym: y + '-' + String(mo).padStart(2, '0') };
     };
-    _taxConfig((cfg) => {
+    {
         // ── 1) 주문 원장(+ 연결 거래) ── (월 필터는 JS에서 안전 처리 — SQL substr 미사용)
         let ow = `1=1`; const op = [];
         if (!sc.isAdmin) { ow += ` AND o.seller = ?`; op.push(sc.me); }
@@ -6813,8 +6708,8 @@ app.get('/api/admin/ledger', (req, res) => {
         if (store) { ow += ` AND (s.id = ? OR IFNULL(s.name,'') LIKE ?)`; op.push(store, '%' + store + '%'); }
         if (category) { ow += ` AND IFNULL(su.business_type,'individual') = ?`; op.push(category); }
         db.all(`SELECT o.id, o.productId, o.buyer, o.seller, o.status, o.amount, o.tracking, o.courier, o.pay_method, o.pg_approval,
-                       o.created_at, o.delivered_at, o.confirmed_at, o.escrow_held, o.settled, o.settled_at, o.settle_month, o.txId,
-                       pr.name AS productName, s.id AS storeId, s.name AS storeName, IFNULL(s.admin_managed,0) AS storeManaged,
+                       o.created_at, o.delivered_at, o.confirmed_at, o.txId,
+                       pr.name AS productName, s.id AS storeId, s.name AS storeName,
                        IFNULL(su.business_type,'individual') AS sellerType,
                        (SELECT realname FROM users WHERE name = o.buyer) AS buyerRealname,
                        t.rawDate AS txDate, t.pay_method AS txPayMethod, t.pg_approval AS txPgApproval, IFNULL(t.refunded,0) AS txRefunded
@@ -6844,26 +6739,17 @@ app.get('/api/admin/ledger', (req, res) => {
                 // 주문 행
                 orders.forEach(o => {
                     const amt = Number(o.amount) || 0;
-                    const valid = !_revStatus[o.status] && amt > 0;
-                    const calc = valid ? _settleCalc(amt, cfg) : { payout: 0, payFee: 0 };
-                    const remain = (o.escrow_held > 0 && !o.settled && ['delivered', 'confirmed'].includes(o.status)) ? Number(o.escrow_held) : 0;
-                    // 정산해 주어야 할 금액 = 잔여금(보관중)에서 판매자에게 지급할 몫(수수료 제외)
-                    const payable = remain > 0 ? _settleCalc(remain, cfg).payout : 0;
-                    // 💰 정산예정일 = min(구매확정+3영업일, 배송완료+5영업일). 정산지급 가능 = 구매확정·에스크로·미정산·통합관리 상점.
-                    const settleDueAt = _settleDueISO(o.confirmed_at, o.delivered_at) || '';
-                    const settleEligible = !!(o.status === 'confirmed' && o.escrow_held > 0 && !o.settled && o.storeManaged);
+                    const valid = amt > 0 && !!o.txId && !o.txRefunded && !_revStatus[o.status] && !['pending', 'awaiting_payment'].includes(o.status);
                     const rawDate = o.txDate || o.confirmed_at || o.delivered_at || o.created_at || '';
                     const pd = _parseDate(rawDate);
                     entries.push({
                         kind: 'order', orderId: o.id, txId: o.txId || null,
                         date: rawDate, ts: pd ? pd.ts : 0, ym: pd ? pd.ym : '',
                         buyer: o.buyer, buyerRealname: o.buyerRealname || '', seller: o.seller,
-                        storeId: o.storeId || '', storeName: o.storeName || '', storeManaged: !!o.storeManaged,
+                        storeId: o.storeId || '', storeName: o.storeName || '',
                         productName: o.productName || o.productId || '', amount: amt,
                         status: o.status, tracking: o.tracking || '', courier: o.courier || '',
-                        payout: valid ? calc.payout : 0, profit: valid ? calc.payFee : 0, remain, payable,
-                        settled: !!o.settled, settledAt: o.settled_at || '', settleMonth: o.settle_month || '',
-                        settleDueAt, settleEligible, confirmedAt: o.confirmed_at || '', deliveredAt: o.delivered_at || '',
+                        confirmedAt: o.confirmed_at || '', deliveredAt: o.delivered_at || '',
                         payMethod: (o.txPayMethod || o.pay_method || ''), pgApproval: (o.txPgApproval || o.pg_approval || ''), sellerType: o.sellerType || '',
                         refunded: !!o.txRefunded, valid
                     });
@@ -6872,43 +6758,33 @@ app.get('/api/admin/ledger', (req, res) => {
                 txns.forEach(t => {
                     const amt = Number(t.amount) || 0;
                     const isSale = amt > 0 && t.productId && !t.refunded && t.purchaseType && !['refund', 'signup_bonus'].includes(t.purchaseType);
-                    const calc = isSale ? _settleCalc(amt, cfg) : { payout: 0, payFee: 0 };
                     const rawDate = t.rawDate || t.date || '';
                     const pd = _parseDate(rawDate);
                     entries.push({
                         kind: 'txn', orderId: null, txId: t.id,
                         date: rawDate, ts: pd ? pd.ts : 0, ym: pd ? pd.ym : '',
                         buyer: t.buyer, buyerRealname: '', seller: t.seller,
-                        storeId: '', storeName: '', storeManaged: false,
+                        storeId: '', storeName: '',
                         productName: t.productName || t.productId || '', amount: amt,
                         status: t.refunded ? 'refunded' : (t.purchaseType || 'txn'),
                         tracking: '', courier: '',
-                        payout: isSale ? calc.payout : 0, profit: isSale ? calc.payFee : 0, remain: 0,
-                        settled: false, settledAt: '', settleMonth: '',
                         payMethod: (t.pay_method || ''), pgApproval: (t.pg_approval || ''), sellerType: t.sellerType || '',
                         refunded: !!t.refunded, valid: isSale, purchaseType: t.purchaseType || ''
                     });
                 });
                 // 📅 월 필터(JS) — 로케일 문자열도 안전 반영
                 if (month) entries = entries.filter(e => e.ym === month);
+                if (paidOnly) entries = entries.filter(e => e.valid);
                 // 최신순(파싱 타임스탬프 우선, 없으면 id)
                 entries.sort((a, b) => (b.ts - a.ts) || ((b.orderId || b.txId || 0) - (a.orderId || a.txId || 0)));
                 // 합계(필터 반영 후)
-                let totAmt = 0, totPayout = 0, totProfit = 0, totRemain = 0, totPayable = 0, totSettledPayout = 0, saleCount = 0;
-                entries.forEach(e => {
-                    if (e.valid) { totAmt += e.amount; totPayout += e.payout; totProfit += e.profit; saleCount++; if (e.settled) totSettledPayout += e.payout; }
-                    totRemain += (e.remain || 0); totPayable += (e.payable || 0);
-                });
-                res.json({
-                    entries,
-                    totals: { count: entries.length, saleCount, amount: totAmt, payout: totPayout, profit: totProfit, remain: totRemain, payable: totPayable, settledPayout: totSettledPayout },
-                    feeRate: cfg.feeRate, vatRate: cfg.vatRate
-                });
+                let totAmt = 0, saleCount = 0; entries.forEach(e => { if (e.valid) { totAmt += e.amount; saleCount++; } });
+                res.json({ entries, totals: { count: entries.length, saleCount, amount: totAmt } });
             });
         });
-    });
+    }
 });
-// 👑 [관리자] 회원 원장 — 전 회원 + 영업 집계(판매/구매/미정산). 회원 원장→매출→정산→세금계산서 관리 흐름의 시작점.
+// 👑 [관리자] 회원 원장 — 전 회원 + 결제된 판매·구매 금액.
 app.get('/api/admin/members', (req, res) => {
     if (!requireAdmin(req, res)) return;
     const q = String(req.query.q || '').trim();
@@ -6924,11 +6800,10 @@ app.get('/api/admin/members', (req, res) => {
                    IFNULL(u.balance,0) balance, u.terms_agreed_at, u.privacy_agreed_at,
                    (SELECT COUNT(*) FROM stores s WHERE s.owner=u.name) storeCount,
                    (SELECT GROUP_CONCAT(s.name, ', ') FROM stores s WHERE s.owner=u.name) storeNames,
-                   (SELECT COUNT(*) FROM product_orders o WHERE o.seller=u.name) sellOrders,
-                   (SELECT IFNULL(SUM(o.amount),0) FROM product_orders o WHERE o.seller=u.name AND o.status='confirmed') sellSales,
-                   (SELECT IFNULL(SUM(o.escrow_held),0) FROM product_orders o WHERE o.seller=u.name AND o.status='confirmed' AND o.escrow_held>0 AND o.settled=0) sellUnsettled,
-                   (SELECT COUNT(*) FROM product_orders o WHERE o.buyer=u.name) buyOrders,
-                   (SELECT IFNULL(SUM(o.amount),0) FROM product_orders o WHERE o.buyer=u.name AND o.status='confirmed') buySpent
+                   (SELECT COUNT(*) FROM transactions t WHERE t.seller=u.name AND t.productId IS NOT NULL AND IFNULL(t.refunded,0)=0 AND IFNULL(t.purchaseType,'') NOT IN ('','refund','signup_bonus') AND t.amount>0) sellOrders,
+                   (SELECT IFNULL(SUM(t.amount),0) FROM transactions t WHERE t.seller=u.name AND t.productId IS NOT NULL AND IFNULL(t.refunded,0)=0 AND IFNULL(t.purchaseType,'') NOT IN ('','refund','signup_bonus') AND t.amount>0) sellSales,
+                   (SELECT COUNT(*) FROM transactions t WHERE t.buyer=u.name AND t.productId IS NOT NULL AND IFNULL(t.refunded,0)=0 AND IFNULL(t.purchaseType,'') NOT IN ('','refund','signup_bonus') AND t.amount>0) buyOrders,
+                   (SELECT IFNULL(SUM(t.amount),0) FROM transactions t WHERE t.buyer=u.name AND t.productId IS NOT NULL AND IFNULL(t.refunded,0)=0 AND IFNULL(t.purchaseType,'') NOT IN ('','refund','signup_bonus') AND t.amount>0) buySpent
             FROM users u WHERE ${where} ORDER BY u.name ASC LIMIT 2000`, params,
         (err, rows) => err ? res.status(500).json({ error: err.message }) : res.json({ members: rows || [], adminAccount: _adminAccount() }));
 });
@@ -7027,17 +6902,16 @@ app.get('/api/admin/members/:name/clinics', (req, res) => {
     const target = String(req.params.name || '').trim();
     if (!sc.isAdmin && sc.me !== target) return res.status(403).json({ error: '본인 거래처만 조회할 수 있습니다.' });
     db.get(`SELECT u.name, IFNULL(u.business_type,'individual') business_type, u.realname, u.phone, u.office_phone, u.postal_code, u.email, u.shipping_address,
-                   u.biz_no, u.biz_company, u.biz_ceo, u.biz_addr, u.biz_industry, u.biz_item, u.tax_email,
+                   u.biz_no, u.biz_company, u.biz_ceo, u.biz_addr, u.biz_industry, u.biz_item,
                    u.bank, u.account, IFNULL(u.balance,0) balance, u.license_no, IFNULL(u.approval_status,'approved') approval_status,
                    u.mid, u.mid_issued_at,
                    u.terms_agreed_at, u.privacy_agreed_at, u.partner_clinics,
                    (SELECT GROUP_CONCAT(s.name, ', ') FROM stores s WHERE s.owner=u.name) storeNames,
                    (SELECT COUNT(*) FROM stores s WHERE s.owner=u.name) storeCount,
-                   (SELECT COUNT(*) FROM product_orders o WHERE o.seller=u.name) sellOrders,
-                   (SELECT IFNULL(SUM(o.amount),0) FROM product_orders o WHERE o.seller=u.name AND o.status='confirmed') sellSales,
-                   (SELECT IFNULL(SUM(o.escrow_held),0) FROM product_orders o WHERE o.seller=u.name AND o.status='confirmed' AND o.escrow_held>0 AND o.settled=0) sellUnsettled,
-                   (SELECT COUNT(*) FROM product_orders o WHERE o.buyer=u.name) buyOrders,
-                   (SELECT IFNULL(SUM(o.amount),0) FROM product_orders o WHERE o.buyer=u.name AND o.status='confirmed') buySpent
+                   (SELECT COUNT(*) FROM transactions t WHERE t.seller=u.name AND t.productId IS NOT NULL AND IFNULL(t.refunded,0)=0 AND IFNULL(t.purchaseType,'') NOT IN ('','refund','signup_bonus') AND t.amount>0) sellOrders,
+                   (SELECT IFNULL(SUM(t.amount),0) FROM transactions t WHERE t.seller=u.name AND t.productId IS NOT NULL AND IFNULL(t.refunded,0)=0 AND IFNULL(t.purchaseType,'') NOT IN ('','refund','signup_bonus') AND t.amount>0) sellSales,
+                   (SELECT COUNT(*) FROM transactions t WHERE t.buyer=u.name AND t.productId IS NOT NULL AND IFNULL(t.refunded,0)=0 AND IFNULL(t.purchaseType,'') NOT IN ('','refund','signup_bonus') AND t.amount>0) buyOrders,
+                   (SELECT IFNULL(SUM(t.amount),0) FROM transactions t WHERE t.buyer=u.name AND t.productId IS NOT NULL AND IFNULL(t.refunded,0)=0 AND IFNULL(t.purchaseType,'') NOT IN ('','refund','signup_bonus') AND t.amount>0) buySpent
             FROM users u WHERE u.name=?`, [target], (e, row) => {
         if (e) return res.status(500).json({ error: e.message });
         if (!row) return res.status(404).json({ error: '회원이 없습니다.' });
@@ -7056,12 +6930,12 @@ app.get('/api/admin/members/:name/clinics', (req, res) => {
                     name: row.name, bizName: (row.biz_company || row.realname || row.name), business_type: row.business_type,
                     realname: row.realname || '', phone: row.phone || '', office_phone: row.office_phone || '', postal_code: row.postal_code || '', email: row.email || '', shipping_address: row.shipping_address || '',
                     biz_no: row.biz_no || '', biz_company: row.biz_company || '', biz_ceo: row.biz_ceo || '', biz_addr: row.biz_addr || '',
-                    biz_industry: row.biz_industry || '', biz_item: row.biz_item || '', tax_email: row.tax_email || '',
+                    biz_industry: row.biz_industry || '', biz_item: row.biz_item || '',
                     bank: row.bank || '', account: row.account || '', balance: row.balance || 0, license_no: row.license_no || '',
                     mid: row.mid || '', mid_issued_at: row.mid_issued_at || '',
                     approval_status: row.approval_status, joined_at: row.terms_agreed_at || row.privacy_agreed_at || '',
                     storeNames: row.storeNames || '', storeCount: row.storeCount || 0,
-                    sellOrders: row.sellOrders || 0, sellSales: row.sellSales || 0, sellUnsettled: row.sellUnsettled || 0,
+                    sellOrders: row.sellOrders || 0, sellSales: row.sellSales || 0,
                     buyOrders: row.buyOrders || 0, buySpent: row.buySpent || 0
                 };
                 res.json({ member, clinics: out });
@@ -7113,6 +6987,7 @@ app.post('/api/admin/members/:name/info', (req, res) => {
     db.get(`SELECT name, mid, mid_issued_at FROM users WHERE name=?`, [target], (e, row) => {
         if (e) return res.status(500).json({ error: e.message });
         if (!row) return res.status(404).json({ error: '회원이 없습니다.' });
+        db.get(`SELECT name FROM users WHERE mid=? AND name<>?`, [midVal && midVal !== 'LEGACY' ? midVal : '-', target], (de, dup) => { if (dup) return res.status(409).json({ error: '다른 회원이 이미 쓰는 MID입니다.' });
         if (midProvided) {
             if (midVal === '') {
                 // 해제 — 결제 차단 + 심사 큐로 복귀(approval_status는 보존)
@@ -7129,620 +7004,9 @@ app.post('/api/admin/members/:name/info', (req, res) => {
             if (ue) return res.status(500).json({ error: ue.message });
             res.json({ success: true, updated: sets.length, mid: midProvided ? (midVal || null) : undefined });
         });
-    });
-});
-// 🧾 공급자(플랫폼) 정보 서버 영속화 — 항상 마지막 입력값 자동 저장(settings.tax_supplier JSON). 프런트 localStorage와 병행.
-app.get('/api/tax/supplier', (req, res) => {
-    db.get(`SELECT value FROM settings WHERE key='tax_supplier'`, [], (e, row) => {
-        let obj = null; try { obj = row && row.value ? JSON.parse(row.value) : null; } catch (_) {}
-        res.json({ supplier: obj });
-    });
-});
-app.post('/api/tax/supplier', (req, res) => {
-    if (!requireAdmin(req, res)) return;
-    const sup = req.body && req.body.supplier ? req.body.supplier : req.body;
-    let json = ''; try { json = JSON.stringify(sup || {}); } catch (_) { json = ''; }
-    db.run(`INSERT INTO settings(key,value) VALUES('tax_supplier',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, [json],
-        (err) => err ? res.status(500).json({ error: err.message }) : res.json({ success: true }));
-});
-// Admin: 전체 업체 판매내역(월 선택)
-app.get('/api/admin/tax/sales', (req, res) => {
-    if (!requireAdmin(req, res)) return;
-    const month = String(req.query.month || '').slice(0, 7);
-    let where = _salesWhere; const params = [];
-    if (month) { where += ` AND substr(IFNULL(t.rawDate,t.date),1,7)=?`; params.push(month); }
-    db.all(`SELECT t.id txId, t.seller, t.buyer, t.productName, t.amount, t.date, t.rawDate,
-                   u.realname buyerRealname, u.email buyerEmail
-            FROM transactions t LEFT JOIN users u ON t.buyer=u.name
-            WHERE ${where} ORDER BY t.id DESC LIMIT 1000`, params, (err, rows) => err ? res.status(500).json({ error: err.message }) : res.json(rows || []));
-});
-// Admin: 상점별 정산(구매확정된 에스크로 주문 기준). 매출=확정·미정산 주문 합계, 결제수수료·지급액 계산.
-//  admin_managed 상점만(escrow_held>0). 정산월=구매확정 귀속월(settle_month).
-app.get('/api/admin/tax/settlement', (req, res) => {
-    if (!requireAdmin(req, res)) return;
-    const month = String(req.query.month || '').slice(0, 7);
-    const owner = String(req.query.owner || '').trim();   // 특정 대금지급처(상점주)만(선택)
-    // 📅 정산예정일(지급 예정일) 기준 조회: dueFrom~dueTo(YYYY-MM-DD). today=1이면 '오늘까지 지급 대상'(오늘·경과).
-    const dueFrom = String(req.query.dueFrom || '').slice(0, 10);
-    let dueTo = String(req.query.dueTo || '').slice(0, 10);
-    const todayOnly = String(req.query.today || '') === '1';
-    if (todayOnly) { const d = new Date(Date.now() + 9 * 3600 * 1000); dueTo = d.toISOString().slice(0, 10); }   // KST 오늘
-    _taxConfig((cfg) => {
-        let where = `o.status='confirmed' AND o.escrow_held>0 AND o.settled=0`; const params = [];
-        if (month) { where += ` AND o.settle_month=?`; params.push(month); }
-        if (owner) { where += ` AND o.seller=?`; params.push(owner); }
-        // 🧾 주문 건별로 조회 → 판매자(대금지급처)별로 그룹핑 + 각 주문을 items 라인으로(매출관리 표와 동일 상세)
-        db.all(`SELECT o.id, o.txId, o.seller, o.escrow_held, o.created_at, o.confirmed_at, o.delivered_at, o.settle_month,
-                    pr.name productName, o.buyer, (SELECT realname FROM users WHERE name=o.buyer) buyerRealname,
-                    su.realname sellerRealname, su.biz_no su_bizno, su.biz_company su_company, su.biz_ceo su_ceo,
-                    su.biz_addr su_addr, su.biz_industry su_industry, su.biz_item su_item, su.tax_email su_taxemail, su.email su_email,
-                    su.bank su_bank, su.account su_account, IFNULL(su.business_type,'individual') su_btype, su.phone su_phone,
-                    s.id storeId, s.name storeName, s.bizNo storeBizNo, IFNULL(s.admin_managed,0) storeManaged,
-                    t.rawDate txDate
-                FROM product_orders o
-                LEFT JOIN products pr ON pr.id = o.productId
-                LEFT JOIN products p ON p.id = o.productId
-                LEFT JOIN stores s ON p.storeId = s.id
-                LEFT JOIN users su ON su.name = o.seller
-                LEFT JOIN transactions t ON t.id = o.txId
-                WHERE ${where} ORDER BY o.seller ASC, o.confirmed_at ASC, o.id ASC`, params, (err, rows) => {
-            if (err) return res.status(500).json({ error: err.message });
-            const nowISO = new Date().toISOString();
-            const map = new Map();
-            (rows || []).forEach(r => {
-                let v = map.get(r.seller);
-                if (!v) {
-                    v = {
-                        seller: r.seller, count: 0, salesTotal: 0, fee: 0, vat: 0, payFee: 0, payout: 0,
-                        bizName: (r.su_company && r.su_company.trim()) || (r.sellerRealname && r.sellerRealname.trim()) || (r.storeName || '') || r.seller,
-                        bizNo: r.su_bizno || r.storeBizNo || '',
-                        bizCeo: r.su_ceo || r.sellerRealname || '', bizAddr: r.su_addr || '', bizIndustry: r.su_industry || '', bizItem: r.su_item || '', taxEmail: r.su_taxemail || r.su_email || '',
-                        bank: r.su_bank || '', account: r.su_account || '', businessType: r.su_btype || '', phone: r.su_phone || '',
-                        storeIds: '', brands: '', firstConfirmedAt: r.confirmed_at || '', firstDeliveredAt: r.delivered_at || '',
-                        items: [], _brandSet: new Set()
-                    };
-                    map.set(r.seller, v);
-                }
-                const amt = Number(r.escrow_held) || 0;
-                const c = _settleCalc(amt, cfg);
-                v.count++; v.salesTotal += amt; v.fee += c.fee; v.vat += c.vat; v.payFee += c.payFee; v.payout += c.payout;
-                if (r.storeName) v._brandSet.add(r.storeName);
-                if (r.confirmed_at && (!v.firstConfirmedAt || r.confirmed_at < v.firstConfirmedAt)) v.firstConfirmedAt = r.confirmed_at;
-                if (r.delivered_at && (!v.firstDeliveredAt || r.delivered_at < v.firstDeliveredAt)) v.firstDeliveredAt = r.delivered_at;
-                const itemDue = _settleDueISO(r.confirmed_at, r.delivered_at);
-                v.items.push({
-                    orderId: r.id, txId: r.txId || null, orderDate: r.txDate || r.confirmed_at || r.created_at || '',
-                    productName: r.productName || ('주문 #' + r.id), buyer: r.buyer || '', buyerRealname: r.buyerRealname || '',
-                    storeName: r.storeName || '', storeManaged: !!r.storeManaged, amount: amt, fee: c.fee, vat: c.vat, payFee: c.payFee, payout: c.payout,
-                    remain: amt, settleDueAt: itemDue || '', settledAt: ''
-                });
-            });
-            let vendors = Array.from(map.values()).map(v => {
-                v.brands = Array.from(v._brandSet).join(', '); delete v._brandSet;
-                const settleDue = _settleDueISO(v.firstConfirmedAt, v.firstDeliveredAt);
-                v.settleDueAt = settleDue || ''; v.settleDueDate = settleDue ? settleDue.slice(0, 10) : ''; v.settleDuePassed = settleDue ? (settleDue <= nowISO) : false;
-                v.commissionTotal = v.fee; v.vatOnFees = v.vat;   // 하위호환
-                return v;
-            });
-            // 📅 정산예정일(지급예정일) 기간 필터 — JS에서 date만 비교
-            if (dueFrom) vendors = vendors.filter(v => v.settleDueDate && v.settleDueDate >= dueFrom);
-            if (dueTo) vendors = vendors.filter(v => v.settleDueDate && v.settleDueDate <= dueTo);
-            // 지급예정일 오름차순(임박순) → 일별 지급 계획 보기 편하게
-            vendors.sort((a, b) => String(a.settleDueDate || '9999').localeCompare(String(b.settleDueDate || '9999')) || (b.payout - a.payout));
-            const adminRevenue = vendors.reduce((s, v) => s + (v.payFee || 0), 0);   // 거래 수수료 = Admin 매출
-            const totalPayout = vendors.reduce((s, v) => s + (v.payout || 0), 0);    // 지급해야 할 총액
-            const totalSales = vendors.reduce((s, v) => s + (v.salesTotal || 0), 0);
-            res.json({ month, config: cfg, vendors, adminRevenue, totalPayout, totalSales, count: vendors.length });
         });
     });
 });
-// 🏪 [서브 가맹점] 상점 운영자 본인 세무·정산 요약 — 배민 '사장님 광장'처럼 본인 수수료 세금계산서 + 월별 정산 내역을 조회.
-//   플랫폼(공급자)이 가맹점(공급받는자)에게 발행한 '플랫폼 이용 수수료' 세금계산서 = 가맹점의 매입세금계산서(부가세 매입세액공제 자료).
-app.get('/api/my/tax/summary', (req, res) => {
-    const me = requireUser(req, res); if (!me) return;
-    // 귀속월 파싱(ISO "2026-09-.." / 한국어 로케일 "2026. 9. .." 모두 지원)
-    const _ymOf = (s) => { if (!s) return ''; s = String(s); const m = s.match(/(\d{4})[.\-/\s]+(\d{1,2})/); return m ? (m[1] + '-' + String(+m[2]).padStart(2, '0')) : s.slice(0, 7); };
-    _taxConfig((cfg) => {
-        // 💰 에스크로에 잡힌(=구매자 결제 완료) 모든 진행 주문 포함: 결제완료(approved)·배송중·배송완료·구매확정·정산완료.
-        //   settled=1 이면 '지급완료', 아니면 '정산 예정(대기)'.
-        db.all(`SELECT o.escrow_held, o.status, o.settled, o.settled_at, o.settle_month, o.confirmed_at, o.created_at
-                FROM product_orders o WHERE o.seller=? AND o.escrow_held>0 AND o.status IN ('approved','shipping','delivered','confirmed','settled')`, [me], (e, orders) => {
-            if (e) return res.status(500).json({ error: e.message });
-            orders = orders || [];
-            const byMonth = {};
-            let totSales = 0, totFee = 0, totPayout = 0, totPaid = 0, cnt = 0, paidCnt = 0;
-            orders.forEach(o => {
-                const amt = Number(o.escrow_held) || 0; const c = _settleCalc(amt, cfg);
-                const mkey = o.settle_month || _ymOf(o.confirmed_at) || _ymOf(o.created_at) || '기타';
-                const m = byMonth[mkey] || (byMonth[mkey] = { month: mkey, count: 0, sales: 0, fee: 0, payout: 0, paidCount: 0, paidAmount: 0, lastPaidAt: '' });
-                m.count++; m.sales += amt; m.fee += c.payFee; m.payout += c.payout;
-                totSales += amt; totFee += c.payFee; totPayout += c.payout; cnt++;
-                if (o.settled) { m.paidCount++; m.paidAmount += c.payout; paidCnt++; totPaid += c.payout; if (o.settled_at && o.settled_at > m.lastPaidAt) m.lastPaidAt = o.settled_at; }
-            });
-            const months = Object.values(byMonth).sort((a, b) => String(b.month).localeCompare(String(a.month)));
-            db.all(`SELECT id, invoiceNo, issueStatus, ntsStatus, supplierName, supplierBizNo, recipientName, recipientBizNo, supplyAmount, taxAmount, totalAmount, invoiceType, batchMonth, created_at, payload
-                    FROM tax_invoices WHERE seller=? ORDER BY id DESC LIMIT 300`, [me], (e2, inv) => {
-                const invoices = (inv || []).map(r => { let p = {}; try { p = JSON.parse(r.payload || '{}'); } catch (_) {} return {
-                    id: r.id, invoiceNo: r.invoiceNo, issueStatus: r.issueStatus, ntsStatus: r.ntsStatus,
-                    supplierName: r.supplierName, supplierBizNo: r.supplierBizNo, recipientName: r.recipientName, recipientBizNo: r.recipientBizNo,
-                    supplyAmount: r.supplyAmount, taxAmount: r.taxAmount, totalAmount: r.totalAmount, invoiceType: r.invoiceType, batchMonth: r.batchMonth, created_at: r.created_at, payloadObj: p
-                }; });
-                res.json({ config: cfg, months, invoices, totals: { count: cnt, sales: totSales, fee: totFee, payout: totPayout, paidCount: paidCnt, paid: totPaid, unpaid: totPayout - totPaid } });
-            });
-        });
-    });
-});
-// Admin: 정산 완료(settled=1) 상점별 목록 — 세금계산서 발행 대상. settlement과 동일 그룹/계산, settled=1 기준.
-app.get('/api/admin/tax/settled', (req, res) => {
-    const sc = reqAdminOrOwner(req, res); if (!sc) return;
-    const month = String(req.query.month || '').slice(0, 7);
-    // 상점주(비관리자)는 owner 파라미터와 무관하게 '본인'으로 강제 스코프
-    const owner = sc.isAdmin ? String(req.query.owner || '').trim() : sc.me;
-    const from = String(req.query.from || '').slice(0, 10);   // 기간(YYYY-MM-DD)
-    const to = String(req.query.to || '').slice(0, 10);
-    // 🧾 all=1 → '모든 업체'(구매확정=수수료 확정된 모든 거래, 정산여부·발행여부 무관). 기본은 정산완료 미발행만.
-    const allMode = String(req.query.all || '') === '1';
-    const dateCol = allMode ? 'o.confirmed_at' : 'o.settled_at';
-    _taxConfig((cfg) => {
-        let where; const params = [];
-        if (allMode) { where = `o.escrow_held>0 AND o.confirmed_at IS NOT NULL`; }
-        else { where = `o.settled=1 AND o.escrow_held>0`; }
-        // 기간(from/to) 우선, 없으면 월 기준
-        if (from || to) {
-            if (from) { where += ` AND date(${dateCol}) >= date(?)`; params.push(from); }
-            if (to) { where += ` AND date(${dateCol}) <= date(?)`; params.push(to); }
-        } else if (month) {
-            if (allMode) { where += ` AND strftime('%Y-%m', o.confirmed_at)=?`; params.push(month); }
-            else { where += ` AND o.settle_month=?`; params.push(month);
-                // ✅ (기본 모드만) 이미 세금계산서 발행한 업체는 '발행 대상'에서 제외
-                where += ` AND o.seller NOT IN (SELECT seller FROM tax_invoices WHERE batchMonth=? AND (issueStatus IS NULL OR issueStatus NOT IN ('canceled','error')))`; params.push(month);
-            }
-        }
-        if (owner) { where += ` AND o.seller=?`; params.push(owner); }
-        // 🧾 [배민식 서브가맹점] 정산완료 '주문 건별'로 조회 → 각 업체(seller)의 거래 항목을 세금계산서 품목 라인으로 노출.
-        db.all(`SELECT o.id, o.seller, o.escrow_held, o.settled_at, o.settle_month, o.confirmed_at, o.buyer,
-                    pr.name productName,
-                    (SELECT realname FROM users WHERE name=o.buyer) buyerRealname,
-                    su.realname sellerRealname, su.biz_no su_bizno, su.biz_company su_company, su.biz_ceo su_ceo,
-                    su.biz_addr su_addr, su.biz_industry su_industry, su.biz_item su_item, su.tax_email su_taxemail, su.email su_email,
-                    su.bank su_bank, su.account su_account,
-                    s.id storeId, s.name storeName, s.bizNo storeBizNo
-                FROM product_orders o
-                LEFT JOIN products pr ON pr.id = o.productId
-                LEFT JOIN products p ON p.id = o.productId
-                LEFT JOIN stores s ON p.storeId = s.id
-                LEFT JOIN users su ON su.name = o.seller
-                WHERE ${where} ORDER BY o.seller ASC, o.settled_at DESC, o.id DESC`, params, (err, rows) => {
-            if (err) return res.status(500).json({ error: err.message });
-            rows = rows || [];
-            // seller별 그룹핑 + 주문 건별 수수료(세금계산서 품목)
-            const map = new Map();
-            rows.forEach(r => {
-                let v = map.get(r.seller);
-                if (!v) {
-                    v = {
-                        seller: r.seller, count: 0, salesTotal: 0, fee: 0, vat: 0, payFee: 0, payout: 0, settledAt: '',
-                        bizName: (r.su_company && r.su_company.trim()) || (r.sellerRealname && r.sellerRealname.trim()) || (r.storeName || '') || r.seller,
-                        bizNo: r.su_bizno || r.storeBizNo || '',
-                        bizCeo: r.su_ceo || r.sellerRealname || '', bizAddr: r.su_addr || '', bizIndustry: r.su_industry || '', bizItem: r.su_item || '',
-                        taxEmail: r.su_taxemail || r.su_email || '', bank: r.su_bank || '', account: r.su_account || '', storeIds: '', brands: '', items: [], _brandSet: new Set(), _storeSet: new Set()
-                    };
-                    map.set(r.seller, v);
-                }
-                const amt = Number(r.escrow_held) || 0;
-                const c = _settleCalc(amt, cfg);   // 주문 건별 수수료(공급가=fee, 세액=vat, 합계=payFee)
-                v.count++; v.salesTotal += amt; v.fee += c.fee; v.vat += c.vat; v.payFee += c.payFee; v.payout += c.payout;
-                if (r.settled_at && (!v.settledAt || r.settled_at > v.settledAt)) v.settledAt = r.settled_at;
-                if (r.storeName) v._brandSet.add(r.storeName);
-                if (r.storeId) v._storeSet.add(r.storeId);
-                v.items.push({
-                    orderId: r.id, productName: r.productName || ('주문 #' + r.id), buyer: r.buyer || '', buyerRealname: r.buyerRealname || '',
-                    storeName: r.storeName || '', amount: amt, fee: c.fee, vat: c.vat, payFee: c.payFee, payout: c.payout,
-                    settledAt: r.settled_at || '', settleMonth: r.settle_month || '', confirmedAt: r.confirmed_at || ''
-                });
-            });
-            const vendors = Array.from(map.values()).map(v => {
-                v.brands = Array.from(v._brandSet).join(', ');
-                v.storeIds = Array.from(v._storeSet).join(',');
-                delete v._brandSet; delete v._storeSet;
-                // 하위호환 별칭(기존 프론트 필드명)
-                v.commissionTotal = v.fee; v.vatOnFees = v.vat;
-                return v;
-            }).sort((a, b) => b.salesTotal - a.salesTotal);
-            const adminRevenue = vendors.reduce((s, v) => s + (v.payFee || 0), 0);
-            res.json({ month, config: cfg, vendors, adminRevenue });
-        });
-    });
-});
-// ── [펌뱅킹/오픈뱅킹 이체 어댑터 seam] ───────────────────────────────────────
-//  정산금(payout)을 판매자 등록계좌로 실제 이체. provider별 분기. 🔐 인증키/시크릿은 환경변수 전용.
-//  반환 {ok, status('paid'|'failed'), ref(은행 거래고유번호), error}. mock은 '기록만'(운영자 수동이체 전제)로 paid 처리.
-async function _bankTransfer({ bank, account, holder, amount, memo, payoutId }) {
-    if (BANK_PROVIDER === 'openbanking') return _bankOpenBanking({ bank, account, holder, amount, memo, payoutId });
-    if (BANK_PROVIDER === 'firmbanking') return _bankFirmBanking({ bank, account, holder, amount, memo, payoutId });
-    return { ok: true, status: 'paid', ref: 'MOCK-' + Date.now() };   // mock: 실 이체 없음(운영자 수동 송금 전제)
-}
-// 🏦 [금결원 오픈뱅킹] 설계: 토큰(client_credentials 2-legged) → 출금이체(POST /v2.0/transfer/withdraw/fin_num) → 입금이체(/deposit).
-//   필요: 이용기관 등록·출금계좌(모계좌) 등록·일/건 한도. 🔐 OPENBANKING_CLIENT_ID/SECRET/ACCESS_TOKEN·출금계좌 fintech_use_num 은 env.
-//   ⚠ 실호출은 계약·키 수령 후 구현. 현재는 미구현 명시 에러(사일런트 성공 금지).
-async function _bankOpenBanking(_p) {
-    if (!process.env.OPENBANKING_CLIENT_ID || !process.env.OPENBANKING_CLIENT_SECRET) return { ok: false, status: 'failed', code: 'CONFIG', retryable: false, error: '[설정 누락] 오픈뱅킹 미설정(OPENBANKING_CLIENT_ID/SECRET env).' };
-    // TODO(오픈뱅킹): ①토큰 ②예금주조회(inquiry/receive) ③출금이체(모계좌→) ④입금이체(→판매자계좌) ⑤결과 ref 반환.
-    return { ok: false, status: 'failed', code: 'CONFIG', retryable: false, error: '[설정 누락] 오픈뱅킹 이체 미구현 — 이용기관 등록·키 수령 후 구현.' };
-}
-// 🏦 [은행 펌뱅킹] 판매자 등록계좌로 '실계좌 자동이체'. 실무상 펌뱅킹 중계사/은행 게이트웨이(HTTP)를 통해 이체 전문을 전송한다.
-//   계약처(은행/중계사: 웹케시·더존·코밴 등)마다 규격이 달라, 엔드포인트·인증·응답코드를 모두 env로 설정 가능하게 범용 어댑터로 구성.
-//   🔐 인증값(이체전용 비밀번호·기관키·서명키)은 env 전용(프론트/DB 금지). 계약처 엔드포인트만 넣으면 실송금 동작.
-//   요청(JSON) 기본 스키마(계약처에 맞춰 조정 가능): { requestId, bankCode, account, accountHolder, amount, memo, transferPw?, apiKey? }
-//   응답 성공 판정: HTTP 2xx + (resultCode===FIRMBANKING_OK_CODE || success===true || status==='paid'). ref=이체고유번호.
-//   멱등: requestId(=payoutId 기반)로 중복이체 방지(중계사측도 동일 requestId 재요청은 1회만 처리하도록 계약).
-//   은행명→표준코드 매핑(_firmBankCode). 이미 숫자코드로 등록돼 있으면 그대로 사용.
-const _FIRM_BANK_CODES = { '국민':'004','KB':'004','KB국민':'004','신한':'088','우리':'020','기업':'003','IBK':'003','IBK기업':'003','농협':'011','NH':'011','NH농협':'011','하나':'081','KEB':'081','KEB하나':'081','SC':'023','SC제일':'023','씨티':'027','한국씨티':'027','카카오뱅크':'090','카카오':'090','케이뱅크':'089','토스뱅크':'092','토스':'092','새마을':'045','새마을금고':'045','우체국':'071','수협':'007','대구':'031','iM뱅크':'031','부산':'032','경남':'039','광주':'034','전북':'037','제주':'035','산업':'002','KDB':'002','KDB산업':'002','저축은행':'050','신협':'048' };
-function _firmBankCode(bank) {
-    const key = String(bank || '').trim();
-    if (!key) return '';
-    if (/^\d{3}$/.test(key)) return key;                 // 이미 3자리 은행코드면 그대로
-    if (_FIRM_BANK_CODES[key]) return _FIRM_BANK_CODES[key];
-    for (const k in _FIRM_BANK_CODES) { if (key.indexOf(k) >= 0) return _FIRM_BANK_CODES[k]; }
-    return key;                                          // 못 찾으면 원문(계약처가 은행명 입력을 받는 경우 대비)
-}
-// 🏷 [이체 실패 유형] 계약처 응답을 유형으로 분류해, 운영자가 '재시도하면 되는 건지 사람이 손봐야 하는 건지'를 바로 알게 한다.
-//   retry=false 유형은 재시도해도 결과가 같다(계좌 재등록·설정 수정·한도 상향 등 사람 조치 필요) → 재시도 버튼을 막는다.
-const _FIRM_FAIL = {
-    LIMIT:             { label: '한도초과',        retry: true,  hint: '이체 한도(건당/일일)를 넘었습니다. 한도 상향 또는 익일 재시도.' },
-    INSUFFICIENT:      { label: '출금계좌 잔액부족', retry: true,  hint: '플랫폼 출금(모)계좌 잔액이 부족합니다. 입금 후 재시도하세요.' },
-    ACCOUNT_SUSPENDED: { label: '거래중지계좌',     retry: false, hint: '수취계좌가 거래중지/지급정지/압류/휴면 상태입니다. 판매자에게 다른 계좌 등록을 요청하세요.' },
-    ACCOUNT_INVALID:   { label: '계좌오류',        retry: false, hint: '없는 계좌이거나 해지된 계좌입니다. 판매자 계좌정보를 다시 받아 등록하세요.' },
-    HOLDER_MISMATCH:   { label: '예금주 불일치',    retry: false, hint: '등록 예금주와 실제 예금주가 다릅니다. 오지급 방지를 위해 이체하지 않았습니다.' },
-    AUTH:              { label: '인증/권한 오류',   retry: false, hint: '기관키·이체전용 비밀번호·서명키(env)나 계약 권한을 확인하세요.' },
-    CONFIG:            { label: '설정 누락',       retry: false, hint: '펌뱅킹 환경변수(FIRMBANKING_*)를 서버에 설정해야 합니다.' },
-    PARAM:             { label: '요청값 오류',     retry: false, hint: '은행/계좌번호/금액 값을 확인하세요.' },
-    NETWORK:           { label: '통신 오류',       retry: true,  hint: '게이트웨이에 요청이 닿지 않았습니다(미전송). 재시도 가능합니다.' },
-    UNKNOWN_RESULT:    { label: '결과 불명',       retry: false, hint: '⚠ 요청은 전송됐으나 결과를 못 받았습니다. 중복이체 위험 — 계약처 거래조회로 실제 이체 여부를 확인한 뒤 처리하세요.' },
-    UNKNOWN:           { label: '이체 실패',       retry: true,  hint: '계약처 응답 메시지를 확인하세요.' }
-};
-function _firmFailInfo(code) { return _FIRM_FAIL[String(code || 'UNKNOWN')] || _FIRM_FAIL.UNKNOWN; }
-function _firmFail(code, msg) { const i = _firmFailInfo(code); return { ok: false, status: 'failed', code: code, retryable: i.retry, error: '[' + i.label + '] ' + String(msg || '').slice(0, 200) }; }
-// 응답코드/메시지 → 유형 추정. 계약처마다 코드체계가 달라 코드와 메시지 키워드를 함께 본다.
-function _firmErrClass(code, msg) {
-    const s = (String(code || '') + ' ' + String(msg || '')).toLowerCase();
-    if (/중복|duplicate|이미\s*(처리|접수)|already/.test(s)) return 'UNKNOWN_RESULT';       // 멱등키 중복 = 앞선 요청이 접수됨 → 거래조회로 확인
-    if (/예금주|성명|실명|holder|depositor|name.?mismatch|불일치/.test(s)) return 'HOLDER_MISMATCH';
-    if (/거래\s*중지|지급\s*정지|압류|사고|휴면|dormant|suspend|block|freeze|restrict/.test(s)) return 'ACCOUNT_SUSPENDED';
-    if (/없는\s*계좌|미등록\s*계좌|유효하지|해지|폐쇄|invalid.?account|account.?not.?found|closed/.test(s)) return 'ACCOUNT_INVALID';
-    if (/한도|limit|exceed/.test(s)) return 'LIMIT';
-    if (/잔액|부족|insufficient|balance/.test(s)) return 'INSUFFICIENT';
-    if (/비밀번호|인증|권한|서명|signature|unauthorized|forbidden|auth/.test(s)) return 'AUTH';
-    return 'UNKNOWN';
-}
-// 공통 헤더(인증/서명). signBase가 있으면 HMAC-SHA256 서명 헤더를 붙인다.
-function _firmHeaders(signBase) {
-    const h = { 'Content-Type': 'application/json' };
-    if (process.env.FIRMBANKING_API_KEY) h['Authorization'] = 'Bearer ' + process.env.FIRMBANKING_API_KEY;
-    if (process.env.FIRMBANKING_SIGN_KEY && signBase) {
-        try { const crypto = require('crypto'); h['X-Signature'] = crypto.createHmac('sha256', process.env.FIRMBANKING_SIGN_KEY).update(String(signBase)).digest('hex'); } catch (_) {}
-    }
-    return h;
-}
-// 공통 POST(JSON). ⚠ '타임아웃(요청은 갔을 수 있음)'과 '연결 실패(요청이 안 감)'를 구분해 돌려준다 — 결과불명 판정의 근거.
-async function _firmPost(url, body, headers, timeoutMs) {
-    const ctrl = new AbortController(); const to = setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, timeoutMs || 30000);
-    try {
-        const r = await fetch(url, { method: 'POST', headers: headers, body: JSON.stringify(body), signal: ctrl.signal });
-        const txt = await r.text(); let d = {}; try { d = JSON.parse(txt || '{}'); } catch (_) {}
-        return { sent: true, ok: r.ok, httpStatus: r.status, data: d, text: txt };
-    } catch (ex) {
-        const aborted = !!(ex && (ex.name === 'AbortError' || /abort/i.test(String((ex && ex.message) || ''))));
-        return { sent: aborted, ok: false, aborted: aborted, error: String((ex && ex.message) || ex) };
-    } finally { clearTimeout(to); }
-}
-// 이름 비교 키 — 은행 응답 '홍길동' vs 등록 '홍길동(○○치과)' 같은 변형을 흡수(공백/괄호/구두점 제거).
-function _nameKey(s) { return String(s || '').replace(/[\s()\[\]\-_.·,]/g, '').toLowerCase(); }
-// 🔎 [예금주 조회] 선택 — FIRMBANKING_VERIFY_ENDPOINT 설정 시 이체 전에 수취계좌 예금주를 조회해 등록 예금주와 대조한다.
-//   오지급(엉뚱한 계좌 송금)은 회수가 매우 어렵다 → 불일치·조회실패면 이체하지 않는다.
-async function _firmVerifyHolder({ bankCode, account, holder, requestId }) {
-    const ep = process.env.FIRMBANKING_VERIFY_ENDPOINT;
-    if (!ep) return { ok: true, skipped: true };
-    const body = { requestId: 'VR' + requestId, bankCode: bankCode, account: account };
-    if (process.env.FIRMBANKING_API_KEY) body.apiKey = process.env.FIRMBANKING_API_KEY;
-    const r = await _firmPost(ep, body, _firmHeaders(requestId + '|' + bankCode + '|' + account), 15000);
-    if (!r.ok) return { ok: false, code: 'NETWORK', error: '예금주 조회 실패(' + String(r.error || r.httpStatus || '').slice(0, 80) + ') — 오지급 방지를 위해 이체를 중단했습니다.' };
-    const d = r.data || {}; const dd = d.data || {};
-    const found = d.accountHolder || d.holderName || d.depositorName || d.acctHolder || d.name || dd.accountHolder || dd.holderName || '';
-    if (!found) return { ok: false, code: 'ACCOUNT_INVALID', error: '예금주 조회 결과가 비어 있습니다(없는 계좌 가능). 계좌정보를 확인하세요.' };
-    if (_nameKey(found) !== _nameKey(holder)) return { ok: false, code: 'HOLDER_MISMATCH', error: '예금주 불일치 — 등록 "' + holder + '" / 실제 "' + found + '"' };
-    return { ok: true, holder: String(found) };
-}
-// 🔎 [거래조회] 선택 — FIRMBANKING_STATUS_ENDPOINT 설정 시 '결과 불명'(타임아웃·중복접수)에서 실제 이체 여부를 멱등키로 확인한다.
-async function _firmQueryStatus(requestId) {
-    const ep = process.env.FIRMBANKING_STATUS_ENDPOINT;
-    if (!ep) return { known: false };
-    const body = { requestId: requestId };
-    if (process.env.FIRMBANKING_API_KEY) body.apiKey = process.env.FIRMBANKING_API_KEY;
-    const r = await _firmPost(ep, body, _firmHeaders(requestId), 15000);
-    if (!r.ok) return { known: false };
-    const d = r.data || {};
-    const st = String(d.status || d.tranStatus || d.resultStatus || '').toLowerCase();
-    const okCode = String(process.env.FIRMBANKING_OK_CODE || '0000');
-    const code = String(d.resultCode || d.rpcd || d.code || d.resCd || '');
-    if (st === 'paid' || st === 'success' || st === 'completed' || d.paid === true || (code && code === okCode && st !== 'failed')) {
-        return { known: true, paid: true, ref: String(d.ref || d.tranNo || d.txId || d.bankTranId || requestId) };
-    }
-    if (st === 'notfound' || st === 'none' || d.found === false) return { known: true, paid: false, notSent: true };
-    if (st === 'failed' || st === 'error' || st === 'canceled') return { known: true, paid: false, message: String(d.resultMsg || d.message || d.resMsg || '') };
-    return { known: false };
-}
-// 📊 금일(KST) 펌뱅킹 이체 성공 누계 — 일 이체한도 사전 체크용.
-function _kstDayStartIso() { const k = new Date(Date.now() + 9 * 3600000); return new Date(Date.UTC(k.getUTCFullYear(), k.getUTCMonth(), k.getUTCDate()) - 9 * 3600000).toISOString(); }
-function _firmPaidTodaySum() {
-    return new Promise((resolve) => {
-        db.get(`SELECT COALESCE(SUM(amount),0) AS s FROM payouts WHERE provider='firmbanking' AND status='paid' AND COALESCE(paid_at, rawDate) >= ?`, [_kstDayStartIso()], (e, r) => resolve((r && r.s) || 0));
-    });
-}
-async function _bankFirmBanking({ bank, account, holder, amount, memo, payoutId }) {
-    const ep = process.env.FIRMBANKING_ENDPOINT;
-    if (!ep) return _firmFail('CONFIG', '펌뱅킹 미설정(FIRMBANKING_ENDPOINT env). 중계사/은행 이체 게이트웨이 URL을 설정하세요.');
-    const bankCode = _firmBankCode(bank);
-    const acct = String(account || '').replace(/[^0-9]/g, '');
-    const amt = Math.round(Number(amount) || 0);
-    if (!bankCode || !acct || !(amt > 0)) return _firmFail('PARAM', '펌뱅킹 이체 파라미터 오류(은행/계좌/금액 확인).');
-    // 🔑 멱등키는 payout 1건당 '고정'(PO{id}) — 재시도해도 같은 키라 계약처에서 중복이체가 걸러진다.
-    //    (키에 타임스탬프를 섞으면 재시도마다 새 거래가 되어 이중지급 위험이 생긴다.)
-    const requestId = 'PO' + (payoutId || ('X' + Date.now()));
-    try {
-        // 🚧 사전 한도 체크 — 은행이 거절하기 전에 우리가 먼저 막아 원인이 분명한 실패기록을 남긴다.
-        const maxTx = Math.round(Number(process.env.FIRMBANKING_MAX_AMOUNT || 0));
-        if (maxTx > 0 && amt > maxTx) return _firmFail('LIMIT', '건당 이체한도 초과 — 요청 ' + amt.toLocaleString() + '원 > 한도 ' + maxTx.toLocaleString() + '원.');
-        const dailyLimit = Math.round(Number(process.env.FIRMBANKING_DAILY_LIMIT || 0));
-        if (dailyLimit > 0) {
-            const used = await _firmPaidTodaySum();
-            if (used + amt > dailyLimit) return _firmFail('LIMIT', '일일 이체한도 초과 — 금일 누계 ' + used.toLocaleString() + '원 + 요청 ' + amt.toLocaleString() + '원 > 한도 ' + dailyLimit.toLocaleString() + '원.');
-        }
-        // 🔎 예금주 조회(설정 시) — 불일치/없는 계좌면 송금하지 않는다.
-        const vr = await _firmVerifyHolder({ bankCode: bankCode, account: acct, holder: String(holder || ''), requestId: requestId });
-        if (!vr.ok) return _firmFail(vr.code || 'HOLDER_MISMATCH', vr.error || '예금주 확인 실패');
-        const body = {
-            requestId: requestId,
-            bankCode: bankCode,
-            account: acct,
-            accountHolder: String(holder || '').slice(0, 20),
-            amount: amt,
-            memo: String(memo || '').replace(/[\r\n]/g, ' ').slice(0, 20)
-        };
-        // 🏦 출금 모계좌(플랫폼 주거래, 예: 우리은행) — 계약처 API가 요구하면 env로 전달. (은행코드 자동매핑)
-        if (process.env.FIRMBANKING_WITHDRAW_BANK) body.withdrawBankCode = _firmBankCode(process.env.FIRMBANKING_WITHDRAW_BANK);
-        if (process.env.FIRMBANKING_WITHDRAW_ACCOUNT) body.withdrawAccount = String(process.env.FIRMBANKING_WITHDRAW_ACCOUNT).replace(/[^0-9]/g, '');
-        if (process.env.FIRMBANKING_TRANSFER_PW) body.transferPw = process.env.FIRMBANKING_TRANSFER_PW;   // 이체전용 비밀번호(계약처 요구 시)
-        if (process.env.FIRMBANKING_API_KEY) body.apiKey = process.env.FIRMBANKING_API_KEY;               // 기관키(계약처 요구 시)
-        const headers = _firmHeaders(requestId + '|' + bankCode + '|' + acct + '|' + amt);
-        const r = await _firmPost(ep, body, headers, 30000);
-        if (r.aborted) {
-            // ⏱ 타임아웃: 은행에 닿았는지 알 수 없다 → 거래조회로 확정 시도, 실패하면 '결과 불명'으로 두고 재시도를 막는다(중복이체 방지).
-            const q = await _firmQueryStatus(requestId);
-            if (q.known && q.paid) return { ok: true, status: 'paid', code: null, retryable: false, ref: q.ref };
-            if (q.known && q.notSent) return _firmFail('NETWORK', '이체요청 타임아웃 — 거래조회 결과 미접수로 확인됨(재시도 가능).');
-            return _firmFail('UNKNOWN_RESULT', '이체요청 타임아웃(30초). 멱등키 ' + requestId + ' 로 계약처 거래조회 후 처리하세요.');
-        }
-        if (!r.sent) return _firmFail('NETWORK', '게이트웨이 연결 실패: ' + String(r.error || '').slice(0, 140));
-        const d = r.data || {};
-        const okCode = String(process.env.FIRMBANKING_OK_CODE || '0000');
-        const code = String(d.resultCode || d.rpcd || d.code || d.resCd || '');
-        const success = r.ok && (code === okCode || d.success === true || String(d.status || '').toLowerCase() === 'paid');
-        if (success) return { ok: true, status: 'paid', code: null, retryable: false, ref: String(d.ref || d.tranNo || d.txId || d.bankTranId || requestId) };
-        const msg = (d.resultMsg || d.message || d.resMsg || ('펌뱅킹 응답 오류 ' + (code || r.httpStatus || ''))).toString().slice(0, 200);
-        let cls = (r.httpStatus === 401 || r.httpStatus === 403) ? 'AUTH' : _firmErrClass(code, msg);
-        if (cls === 'UNKNOWN_RESULT') {        // 중복접수 응답 → 거래조회로 확정 시도
-            const q = await _firmQueryStatus(requestId);
-            if (q.known && q.paid) return { ok: true, status: 'paid', code: null, retryable: false, ref: q.ref };
-            if (q.known && q.notSent) cls = 'UNKNOWN';
-        }
-        return _firmFail(cls, msg + (code ? ' (code=' + code + ')' : ''));
-    } catch (ex) {
-        return _firmFail('UNKNOWN', '펌뱅킹 처리 오류: ' + String((ex && ex.message) || ex).slice(0, 160));
-    }
-}
-// 💸 [정산 자동 지급] 정산 실행 공용 헬퍼 — 확정·미정산 주문의 지급액(매출−결제수수료)을 에스크로(Admin 보관)에서 차감하고
-//   판매자 '등록계좌로 직접 지급'(payouts 원장 기록). 인앱 잔액 적립 없음. 수수료는 Admin 수익으로 잔류. 주문 settled=1.
-//   opts: { month?, orderIds?(제한), auto?(자동지급 여부) }. cb(err, {count, payout, ...}). 계좌 미등록이면 err.code='ACCOUNT_MISSING'(지급 보류, 에스크로 유지).
-function _executeSettlement(seller, opts, cb) {
-    opts = opts || {};
-    _taxConfig((cfg) => {
-        let where = `o.status='confirmed' AND o.escrow_held>0 AND o.settled=0 AND o.seller=?`; const params = [seller];
-        if (opts.month) { where += ` AND o.settle_month=?`; params.push(opts.month); }
-        if (opts.orderIds && opts.orderIds.length) { where += ` AND o.id IN (${opts.orderIds.map(() => '?').join(',')})`; params.push(...opts.orderIds); }
-        db.all(`SELECT o.id, o.escrow_held, o.buyer, o.settle_month, pr.name AS productName FROM product_orders o LEFT JOIN products pr ON pr.id = o.productId WHERE ${where}`, params, (e, rows) => {
-            if (e) return cb && cb(e);
-            if (!rows || !rows.length) return cb && cb(null, { count: 0 });
-            const salesTotal = rows.reduce((s, r) => s + (r.escrow_held || 0), 0);
-            const calc = _settleCalc(salesTotal, cfg);
-            const admin = _adminAccount();
-            const payout = calc.payout;
-            const ids = rows.map(r => r.id);
-            const raw = new Date().toISOString();
-            const month = opts.month || rows[0].settle_month || _kstMonth();
-            db.get(`SELECT realname, bank, account FROM users WHERE name = ?`, [seller], (ue0, u) => {
-                if (ue0) return cb && cb(ue0);
-                if (!u) return cb && cb(Object.assign(new Error('정산 대상 상점 계정을 찾을 수 없습니다.'), { code: 'NO_USER' }));
-                const bank = (u.bank || '').trim(), account = (u.account || '').trim(), holder = (u.realname || seller);
-                // 🏦 등록계좌 미등록이면 지급 보류 — 에스크로를 그대로 두고(주문 settled=0 유지) 계좌 등록 후 지급.
-                //   단, 'wallet'(앱 지갑 자동적립) 방식은 외부 계좌가 필요 없으므로 계좌 미등록이어도 지급 가능.
-                if (BANK_PROVIDER !== 'wallet' && (!bank || !account)) return cb && cb(Object.assign(new Error('정산 대상 상점의 출금 계좌(은행/계좌번호)가 등록되지 않아 지급을 보류했습니다.'), { code: 'ACCOUNT_MISSING' }));
-                const now = new Date().toLocaleString('ko-KR');
-                const itemsJson = JSON.stringify(rows.map(r => ({ orderId: r.id, name: r.productName || r.id, buyer: r.buyer, amount: r.escrow_held || 0 })));
-                _tx(() => {
-                    db.run('BEGIN IMMEDIATE');
-                    // 이중 정산 차단: settled=0 조건부 플립을 먼저 수행(이미 정산됐으면 this.changes===0 → 롤백).
-                    db.run(`UPDATE product_orders SET settled = 1, settled_at = ? WHERE settled = 0 AND id IN (${ids.map(() => '?').join(',')})`, [raw, ...ids], function (fe) {
-                        if (fe) { db.run('ROLLBACK'); return cb && cb(fe); }
-                        if (this.changes === 0) { db.run('ROLLBACK'); return cb && cb(null, { count: 0, already: true }); }
-                        // 에스크로(Admin 보관)에서 지급액 차감 — 등록계좌로 직접 지급(인앱 잔액 적립 없음).
-                        db.run(`UPDATE users SET balance = balance - ? WHERE name = ? AND balance >= ?`, [payout, admin, payout], function (de) {
-                            if (de) { db.run('ROLLBACK'); return cb && cb(de); }
-                            if (this.changes === 0) { db.run('ROLLBACK'); return cb && cb(Object.assign(new Error('Admin 보관(에스크로) 잔액이 부족합니다.'), { code: 'ESCROW_SHORT' })); }
-                            // 💰 'wallet'(앱 지갑 자동적립): 에스크로에서 차감한 지급액을 판매자 앱 지갑(balance)으로 즉시 적립 → 외부 은행 불필요.
-                            if (BANK_PROVIDER === 'wallet') { db.run(`UPDATE users SET balance = balance + ? WHERE name = ?`, [payout, seller]); }
-                            // 🏦 이체 상태 초기값: mock/wallet은 즉시 완료(paid), 실 공급자는 'requested'(커밋 후 이체 시도).
-                            const initStatus = (BANK_PROVIDER === 'mock' || BANK_PROVIDER === 'wallet') ? 'paid' : 'requested';
-                            db.run(`INSERT INTO payouts (seller, amount, bank, account, accountHolder, salesTotal, payFee, month, items, orderIds, status, provider, auto, date, rawDate, paid_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-                                [seller, payout, bank, account, holder, salesTotal, calc.payFee, month, itemsJson, JSON.stringify(ids), initStatus, BANK_PROVIDER, opts.auto ? 1 : 0, now, raw, (initStatus === 'paid' ? raw : null)], function (ie) {
-                                    if (ie) { db.run('ROLLBACK'); return cb && cb(ie); }
-                                    const payoutId = this.lastID;
-                                    db.run('COMMIT', async () => {
-                                        try { console.log(`[정산 지급${opts.auto ? '(자동)' : ''}] ${seller} ${payout.toLocaleString()}원 → ${bank} ${account} (provider=${BANK_PROVIDER})`); } catch (_) {}
-                                        const base = { count: rows.length, salesTotal, payFee: calc.payFee, payout, bank, account, holder, payoutId };
-                                        if (BANK_PROVIDER === 'mock' || BANK_PROVIDER === 'wallet') return cb && cb(null, Object.assign(base, { status: 'paid' }));
-                                        // 🏦 실 계좌이체 시도(에스크로는 이미 차감됨 — 실패 시 status=failed로 두고 재시도 경로 제공, 재차감 없음).
-                                        try {
-                                            const tr = await _bankTransfer({ bank, account, holder, amount: payout, memo: 'Alpha K 정산 ' + month, payoutId });
-                                            const st = tr.ok ? 'paid' : 'failed';
-                                            const fc = tr.ok ? null : (tr.code || 'UNKNOWN');
-                                            db.run(`UPDATE payouts SET status=?, transfer_ref=?, fail_reason=?, fail_code=?, paid_at=? WHERE id=?`, [st, tr.ref || null, tr.ok ? null : (tr.error || '이체 실패'), fc, tr.ok ? new Date().toISOString() : null, payoutId]);
-                                            if (!tr.ok) { try { console.warn(`[정산 이체실패] payout#${payoutId} ${seller} ${payout.toLocaleString()}원 · ${fc} · ${tr.error}`); } catch (_) {} }
-                                            cb && cb(null, Object.assign(base, { status: st, transferRef: tr.ref || null, transferError: tr.ok ? null : tr.error, failCode: fc }));
-                                        } catch (ex) {
-                                            const msg = String((ex && ex.message) || ex).slice(0, 200);
-                                            db.run(`UPDATE payouts SET status='failed', fail_reason=?, fail_code='UNKNOWN' WHERE id=?`, [msg, payoutId]);
-                                            cb && cb(null, Object.assign(base, { status: 'failed', transferError: msg }));
-                                        }
-                                    });
-                                });
-                        });
-                    });
-                });
-            });
-        });
-    });
-}
-// 💰 Admin: 정산 실행(수동) — 등록계좌 직접 지급 방식. 자금은 에스크로→지급(인앱 잔액 미적립).
-app.post('/api/tax/settle', (req, res) => {
-    if (!requireAdmin(req, res)) return;
-    const seller = String(req.body.seller || '').trim();
-    const month = String(req.body.month || '').slice(0, 7);
-    if (!seller) return res.status(400).json({ error: '정산 대상 상점(seller)이 없습니다.' });
-    _executeSettlement(seller, { month: month || null, auto: false }, (e, r) => {
-        if (e) return res.status(e.code === 'ACCOUNT_MISSING' ? 409 : 400).json({ error: e.message, code: e.code || null });
-        if (!r || !r.count) return res.status(400).json({ error: '정산할 구매확정 주문이 없습니다.' });
-        res.json({ success: true, seller, count: r.count, salesTotal: r.salesTotal, payFee: r.payFee, payout: r.payout, adminRevenue: r.payFee, bank: r.bank, account: r.account });
-    });
-});
-// Admin: 발행 이력 전체(월/업체 필터)
-app.get('/api/admin/tax/invoices', (req, res) => {
-    if (!requireAdmin(req, res)) return;
-    const month = String(req.query.month || '').slice(0, 7);
-    let where = '1=1'; const params = [];
-    if (month) { where += ` AND batchMonth=?`; params.push(month); }
-    db.all(`SELECT * FROM tax_invoices WHERE ${where} ORDER BY id DESC LIMIT 500`, params, (err, rows) => {
-        if (err) return res.status(500).json({ error: err.message });
-        res.json((rows || []).map(r => { let p = {}; try { p = JSON.parse(r.payload || '{}'); } catch(_){} return Object.assign({}, r, { payloadObj: p }); }));
-    });
-});
-// 세금계산서 1건 발행(Admin이 특정 업체 커미션 세금계산서 발행). transactionId 없음(월 정산 커미션).
-async function _issueOne(body){
-    const b = body || {};
-    const seller = String(b.seller || '').trim();            // 공급받는자(업체)
-    const supplier = b.supplier || {};                        // 공급자(플랫폼/Admin)
-    const recipient = b.recipient || { name: seller };        // 공급받는자(업체)
-    // 🧾 품목(최대 16). items 배열이 오면 그대로, 없으면 단일 item(하위호환)으로 구성.
-    const _mkItem = (it) => { it = it || {}; const s = _n(it.supplyAmount), t = _n(it.taxAmount); let tot = _n(it.totalAmount); if (!tot) tot = s + t;
-        return { month: String(it.month||''), day: String(it.day||''), name:String(it.name||''), spec:String(it.spec||''), qty:(it.qty===''||it.qty==null)?'':Number(it.qty), unitPrice:_n(it.unitPrice), supplyAmount:s, taxAmount:t, totalAmount:tot, remark:String(it.remark||'') }; };
-    let items = (Array.isArray(b.items) && b.items.length) ? b.items.map(_mkItem).filter(x => x.name || x.supplyAmount || x.totalAmount) : null;
-    if (!items || !items.length) { const item = b.item || {}; items = [_mkItem({ name: item.name || '플랫폼 이용 수수료', spec:item.spec, qty:item.qty||1, supplyAmount: (b.supplyAmount!=null?b.supplyAmount:item.supplyAmount), taxAmount: (b.taxAmount!=null?b.taxAmount:item.taxAmount), totalAmount: (b.totalAmount!=null?b.totalAmount:item.totalAmount), remark:item.remark })]; }
-    if (items.length > 16) items = items.slice(0, 16);
-    // 합계: 명시 총액이 오면 사용, 아니면 품목 합.
-    let supplyAmount = (b.supplyAmount != null) ? _n(b.supplyAmount) : items.reduce((s, it) => s + it.supplyAmount, 0);
-    let taxAmount = (b.taxAmount != null) ? _n(b.taxAmount) : items.reduce((s, it) => s + it.taxAmount, 0);
-    let totalAmount = (b.totalAmount != null) ? _n(b.totalAmount) : items.reduce((s, it) => s + it.totalAmount, 0);
-    if (!totalAmount) totalAmount = supplyAmount + taxAmount;
-    if (!supplier.name || !_digits(supplier.bizNo)) throw new Error('공급자(플랫폼) 상호·사업자번호를 입력하세요.');
-    if (totalAmount <= 0) throw new Error('발행 금액이 0원입니다.');
-    const pay = b.payment || {};
-    const payload = {
-        documentType: (b.docType === 'invoice') ? 'invoice' : 'tax_invoice',   // 세금계산서 | 계산서(면세)
-        issueType: b.issueType || 'normal',                 // 일반|영세율|위수탁|위수탁영세율
-        recipientIdType: b.recipientIdType || 'biz',         // 공급받는자구분: biz|resident|foreign
-        purposeType: b.purposeType || 'receipt',             // 영수(receipt) | 청구(claim)
-        taxType: b.taxType || 'taxable',
-        writeDate: b.writeDate || new Date().toISOString().slice(0, 10), supplyDate: b.supplyDate || null, sendToNts: true,
-        seller, buyer: b.buyer || '', batchMonth: b.batchMonth || null,
-        supplier: { bizNo:_digits(supplier.bizNo), subBizNo:String(supplier.subBizNo||''), name:String(supplier.name||''), ceoName:String(supplier.ceoName||''), address:String(supplier.address||''), bizType:String(supplier.bizType||''), bizClass:String(supplier.bizClass||''), email:String(supplier.email||''), phone:String(supplier.phone||'') },
-        recipient: { bizNo:_digits(recipient.bizNo), subBizNo:String(recipient.subBizNo||''), name:String(recipient.name||seller), ceoName:String(recipient.ceoName||''), address:String(recipient.address||''), bizType:String(recipient.bizType||''), bizClass:String(recipient.bizClass||''), email:String(recipient.email||''), email2:String(recipient.email2||''), phone:String(recipient.phone||'') },
-        items,
-        payment: { cash:_n(pay.cash), check:_n(pay.check), note:_n(pay.note), credit:_n(pay.credit) },   // 현금·수표·어음·외상미수금
-        amounts: { supplyAmount, taxAmount, totalAmount }, memo: String(b.memo || '')
-    };
-    // 발급보류(draft): 팍스빌 전송 없이 '작성중'으로 저장. 아니면 실제 발급.
-    const pax = b.draft ? { mock: true, invoiceNo: 'DRAFT-' + Date.now(), issueStatus: 'draft', ntsStatus: 'not_sent' } : await _postToPaxbill('issue', payload);
-    const now = _taxNow();
-    const invoiceNo = pax.invoiceNo || ('TAX-' + Date.now());
-    const issueStatus = pax.issueStatus || 'issued';
-    const ntsStatus = pax.ntsStatus || (pax.mock ? 'nts_sent_mock' : 'nts_requested');
-    const id = await new Promise((resolve, reject) => {
-        db.run(`INSERT INTO tax_invoices (transactionId, seller, buyer, invoiceNo, issueStatus, ntsStatus, supplierBizNo, supplierName, recipientBizNo, recipientName, supplyAmount, taxAmount, totalAmount, invoiceType, batchMonth, payload, paxbillResponse, created_at, updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-            [b.transactionId || null, seller, b.buyer || '', invoiceNo, issueStatus, ntsStatus, payload.supplier.bizNo, payload.supplier.name, payload.recipient.bizNo, payload.recipient.name, supplyAmount, taxAmount, totalAmount, b.invoiceType || 'commission', b.batchMonth || null, JSON.stringify(payload), JSON.stringify(pax), now, now],
-            function(err){ if (err) reject(err); else resolve(this.lastID); });
-    });
-    return { id, invoiceNo, issueStatus, ntsStatus, seller, supplyAmount, taxAmount, totalAmount, paxbill: pax };
-}
-app.post('/api/tax/issue', async (req, res) => {
-    if (!requireAdmin(req, res)) return;
-    try { const out = await _issueOne(req.body); res.json(Object.assign({ success: true }, out)); }
-    catch(e) { res.status(500).json({ error: (e && e.message) || '발행 실패' }); }
-});
-// Admin: 월 일괄 발행 — vendors:[{seller, recipient?, supplyAmount, taxAmount, totalAmount, item?}]
-app.post('/api/tax/issue-bulk', async (req, res) => {
-    if (!requireAdmin(req, res)) return;
-    const b = req.body || {};
-    const vendors = Array.isArray(b.vendors) ? b.vendors : [];
-    const supplier = b.supplier || {};
-    if (!supplier.name || !_digits(supplier.bizNo)) return res.status(400).json({ error: '공급자(플랫폼) 상호·사업자번호를 입력하세요.' });
-    if (!vendors.length) return res.status(400).json({ error: '발행 대상 업체가 없습니다.' });
-    const results = [];
-    for (const v of vendors) {
-        try {
-            const out = await _issueOne({ seller: v.seller, buyer: v.seller, supplier, recipient: v.recipient || { name: v.seller }, item: v.item || { name: (b.batchMonth || '') + ' 플랫폼 이용 수수료' }, supplyAmount: v.supplyAmount, taxAmount: v.taxAmount, totalAmount: v.totalAmount, writeDate: b.writeDate, batchMonth: b.batchMonth, invoiceType: 'commission', memo: b.memo });
-            results.push({ seller: v.seller, ok: true, invoiceNo: out.invoiceNo, id: out.id });
-        } catch(e) { results.push({ seller: v.seller, ok: false, error: (e && e.message) || '실패' }); }
-    }
-    res.json({ success: true, count: results.filter(r => r.ok).length, total: results.length, results });
-});
-// 세금계산서 삭제(매출 취소 등). live 발행분은 국세청 취소가 별도 필요하므로 기록만 삭제.
-app.delete('/api/tax/invoices/:id', (req, res) => {
-    if (!requireAdmin(req, res)) return;
-    const id = Number(req.params.id);
-    db.run(`DELETE FROM tax_invoices WHERE id = ?`, [id], function(err) {
-        if (err) return res.status(500).json({ error: err.message });
-        res.json({ success: true, deleted: this.changes });
-    });
-});
-// 여러 건 삭제
-app.post('/api/tax/invoices/delete-many', (req, res) => {
-    if (!requireAdmin(req, res)) return;
-    const ids = (Array.isArray(req.body.ids) ? req.body.ids : []).map(Number).filter(Boolean);
-    if (!ids.length) return res.status(400).json({ error: '삭제할 항목이 없습니다.' });
-    db.run(`DELETE FROM tax_invoices WHERE id IN (${ids.map(() => '?').join(',')})`, ids, function(err) {
-        if (err) return res.status(500).json({ error: err.message });
-        res.json({ success: true, deleted: this.changes });
-    });
-});
-// 상태 새로고침(국세청 전송 결과 조회 — live 시)
-app.post('/api/tax/invoices/:id/refresh', async (req, res) => {
-    if (!requireAdmin(req, res)) return;
-    const id = Number(req.params.id);
-    db.get(`SELECT * FROM tax_invoices WHERE id = ?`, [id], async (err, row) => {
-        if (err) return res.status(500).json({ error: err.message });
-        if (!row) return res.status(404).json({ error: '전자세금계산서를 찾을 수 없습니다.' });
-        try {
-            let payload = {}; try { payload = JSON.parse(row.payload || '{}'); } catch(_){}
-            const pax = await _postToPaxbill('status', { id: row.id, invoiceNo: row.invoiceNo, payload });
-            const now = _taxNow();
-            db.run(`UPDATE tax_invoices SET issueStatus=?, ntsStatus=?, paxbillResponse=?, updated_at=? WHERE id=?`,
-                [pax.issueStatus || row.issueStatus, pax.ntsStatus || row.ntsStatus, JSON.stringify(pax), now, id],
-                (e2) => e2 ? res.status(500).json({ error: e2.message }) : res.json({ success: true, id, issueStatus: pax.issueStatus || row.issueStatus, ntsStatus: pax.ntsStatus || row.ntsStatus }));
-        } catch(e) { res.status(500).json({ error: (e && e.message) || '상태 조회 실패' }); }
-    });
-});
-
 // 🔐 방 참가자 도출 — 개인 룸 대상 전송용. 주문방(room_ord_)은 id로 파싱 불가 → chat_rooms 캐시(ORDER_ROOMS)에서 해석.
 function _roomParticipants(roomId) {
     const id = String(roomId || '');
